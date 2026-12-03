@@ -52,7 +52,7 @@ private val BOXES = listOf(
     Box(Slot.RAM, 88f, -122f, 12f, 34f, 116f, 6f),
     Box(Slot.RAM, 88f, -122f, 26f, 34f, 116f, 6f),
     Box(Slot.GPU, 44f, 22f, -20f, 118f, 52f, 300f, Kind.GPU),
-    Box(Slot.SSD, 103f, -42f, 70f, 5f, 22f, 80f),
+    Box(Slot.SSD, 101.5f, -42f, 70f, 5f, 22f, 80f),
     Box(Slot.HDD, -30f, 175f, 150f, 100f, 26f, 146f),
     Box(Slot.PSU, 22f, 176f, -128f, 150f, 84f, 170f, Kind.PSU),
     Box(Slot.MONITOR, -520f, -60f, -20f, 560f, 320f, 22f, Kind.MONITOR),
@@ -245,7 +245,7 @@ private fun DrawScope.drawScene(
 
     // --- собрать грани ---
     val order = Slot.entries
-    val faces = ArrayList<Face>()
+    val groups = ArrayList<Group>()
     val shellEdges = ArrayList<Pair<V, V>>()
     for (b in BOXES) {
         val st = statuses[b.slot] ?: Status.NONE
@@ -279,6 +279,8 @@ private fun DrawScope.drawScene(
         )
         val lk = look(st)
         val dim = if (selected != null && selected != b.slot) 0.28f else 1f
+        val faces = ArrayList<Face>()
+        groups += Group(V(o.x - hx, o.y - hy, o.z - hz), V(o.x + hx, o.y + hy, o.z + hz), rot(o).z, faces)
         quads.forEachIndexed { fi, (ids, n) ->
             val rn = rot(n + focus) // поворот нормали (сдвиг компенсируем ниже)
             val rn0 = rot(focus)
@@ -313,8 +315,13 @@ private fun DrawScope.drawScene(
     }
     shellEdges.forEach { (a, b) -> drawLine(caseColor, proj(rot(a)), proj(rot(b)), caseW, pathEffect = caseEffect) }
 
-    // --- грани по глубине: дальние первыми ---
-    faces.sortBy { it.depth }
+    // --- порядок отрисовки: дальние детали первыми ---
+    // Сортировка граней по средней глубине ошибается у соседних деталей разного размера
+    // (большая грань «наезжает» на меньшую деталь). Поэтому сортируем детали целиком:
+    // у двух непересекающихся коробок есть ось, по которой они разделены, и ближе к зрителю
+    // та, что лежит со стороны камеры вдоль этой оси. Дальше — топологическая сортировка.
+    val toViewer = floatArrayOf(-sy * cx, sx, cy * cx) // направление на зрителя в мировых осях
+    val faces = depthOrder(groups, toViewer).flatMap { it.faces }
     val hits = ArrayList<Pair<Slot, List<Offset>>>()
     // корпус тоже можно выбрать — по его габаритам (самый «дальний» хит)
     run {
@@ -332,6 +339,49 @@ private fun DrawScope.drawScene(
         hits += fc.slot to fc.pts
     }
     camera.hits = hits
+}
+
+private class Group(val min: V, val max: V, val depth: Float, val faces: List<Face>)
+
+private fun V.at(i: Int) = when (i) { 0 -> x; 1 -> y; else -> z }
+
+/** Топологическая сортировка коробок «дальняя → ближняя». */
+private fun depthOrder(gs: List<Group>, toViewer: FloatArray): List<Group> {
+    val n = gs.size
+    val after = Array(n) { ArrayList<Int>() } // i рисуется раньше всех из after[i]
+    val indeg = IntArray(n)
+    for (i in 0 until n) for (j in i + 1 until n) {
+        val a = gs[i]; val b = gs[j]
+        var bestAxis = -1; var bestW = 0f; var aLow = false
+        for (k in 0..2) {
+            val w = kotlin.math.abs(toViewer[k])
+            val sepAB = a.max.at(k) <= b.min.at(k) + 0.5f // a с меньшей стороны
+            val sepBA = b.max.at(k) <= a.min.at(k) + 0.5f
+            if ((sepAB || sepBA) && w > bestW) { bestAxis = k; bestW = w; aLow = sepAB }
+        }
+        if (bestAxis < 0 || bestW < 1e-3f) continue
+        // зритель со стороны «+» по оси → ближе та коробка, что с большей стороны
+        val viewerHigh = toViewer[bestAxis] > 0
+        val aFirst = aLow == viewerHigh
+        if (aFirst) { after[i] += j; indeg[j]++ } else { after[j] += i; indeg[i]++ }
+    }
+    val out = ArrayList<Group>(n)
+    val done = BooleanArray(n)
+    val ready = java.util.PriorityQueue<Int>(compareBy { gs[it].depth })
+    for (i in 0 until n) if (indeg[i] == 0) ready += i
+    while (out.size < n) {
+        if (ready.isEmpty()) {
+            // цикл (детали пересеклись при разборке) — берём самую дальнюю из оставшихся
+            val k = (0 until n).filter { !done[it] }.minBy { gs[it].depth }
+            indeg[k] = 0; ready += k
+        }
+        val i = ready.poll() ?: break
+        if (done[i]) continue
+        done[i] = true
+        out += gs[i]
+        for (j in after[i]) if (!done[j] && --indeg[j] == 0) ready += j
+    }
+    return out
 }
 
 /** Детали на гранях: вентиляторы, экран монитора, клавиши. */
