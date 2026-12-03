@@ -1,0 +1,19 @@
+{
+  "name": "futurepc",
+  "version": "0.1.0",
+  "description": "2.5D-планировщик сборки ПК с живыми ценами и наличием с Озона",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js",
+    "demo": "OZON_MOCK=1 node server/index.js",
+    "setup": "npx playwright install chromium",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
