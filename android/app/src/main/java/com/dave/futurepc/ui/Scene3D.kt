@@ -422,7 +422,7 @@ private fun DrawScope.drawScene(a: SceneArgs) {
         (!assembling || stepT(Slot.COOLER) >= 1f)
     cableRoutes(a, cableOn, tubesOn).forEach { (route, isTube) ->
         val dim = if (a.selected != null && !(isTube && a.selected == Slot.COOLER)) 0.28f else 1f
-        val w = (if (isTube) 9f else 11f) * scale * 1.6f
+        val w = (if (isTube) 6.5f else 7f) * scale * 1.6f
         val pts = smoothWorld(route, 10)
         for (k in 0 until pts.size - 1 step 2) {
             val piece = pts.subList(k, minOf(k + 3, pts.size))
@@ -506,8 +506,8 @@ private fun cableRoutes(a: SceneArgs, cables: Boolean, tubes: Boolean): List<Pai
         if ((st[Slot.GPU] ?: Status.NONE) != Status.NONE) {
             val gl = (a.dims.gpuLen?.v ?: 270).toFloat().coerceIn(150f, 430f)
             val zc = -195f + gl * 0.6f
-            // 12V-2x6: обходит видеокарту со стороны стекла и заходит сверху
-            out += listOf(V(-30f, 133f, -60f), V(-32f, 60f, zc), V(-30f, -22f, zc), V(10f, -14f, zc), V(25f, -5f, zc)) to false
+            // 12V-2x6: идёт со стороны платы (за видеокартой) и заходит в разъём сверху
+            out += listOf(V(92f, 133f, -90f), V(104f, 90f, zc), V(104f, -14f, zc), V(90f, -9f, zc), V(78f, -5f, zc)) to false
         }
         if ((st[Slot.HDD] ?: Status.NONE) != Status.NONE) {
             out += listOf(V(-20f, 133f, -48f), V(-40f, 145f, 40f), V(-40f, 170f, 76f)) to false
