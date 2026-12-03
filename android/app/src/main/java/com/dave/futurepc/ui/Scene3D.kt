@@ -433,8 +433,10 @@ private fun DrawScope.drawScene(a: SceneArgs) {
         val pts = smoothWorld(route, 10)
         for (k in 0 until pts.size - 1 step 2) {
             val piece = pts.subList(k, minOf(k + 3, pts.size))
-            val mn = V(piece.minOf { it.x } - 3f, piece.minOf { it.y } - 3f, piece.minOf { it.z } - 3f)
-            val mx = V(piece.maxOf { it.x } + 3f, piece.maxOf { it.y } + 3f, piece.maxOf { it.z } + 3f)
+            // объём куска — впритык к осевой линии: кабели проложены в зазорах шириной в пару мм
+            // (между видеокартой и платой), и запас больше 1 мм «склеил» бы их с деталями
+            val mn = V(piece.minOf { it.x } - 1f, piece.minOf { it.y } - 1f, piece.minOf { it.z } - 1f)
+            val mx = V(piece.maxOf { it.x } + 1f, piece.maxOf { it.y } + 1f, piece.maxOf { it.z } + 1f)
             val mid = piece[piece.size / 2]
             groups += Group(if (isTube) Slot.COOLER else Slot.PSU, mn, mx, rot(mid).z, emptyList()) {
                 val sp = piece.map { pp(it) }
@@ -514,17 +516,17 @@ private fun cableRoutes(a: SceneArgs, cables: Boolean, tubes: Boolean): List<Pai
     val st = a.statuses
     if (cables) {
         // 24-pin: вдоль переднего края платы, между видеокартой и платой
-        out += listOf(V(80f, 133f, -50f), V(104f, 120f, 122f), V(104f, -20f, 122f), V(104f, -60f, 108f)) to false
+        out += listOf(V(80f, 132f, -50f), V(104f, 120f, 122f), V(104f, -20f, 122f), V(104f, -80f, 112f)) to false
         // питание процессора: вдоль заднего края платы
-        out += listOf(V(90f, 133f, -200f), V(104f, 80f, -208f), V(104f, -150f, -208f), V(104f, -195f, -178f)) to false
+        out += listOf(V(90f, 132f, -200f), V(104f, 80f, -208f), V(104f, -150f, -208f), V(104f, -195f, -178f)) to false
         if ((st[Slot.GPU] ?: Status.NONE) != Status.NONE) {
             val gl = (a.dims.gpuLen?.v ?: 270).toFloat().coerceIn(150f, 430f)
             val zc = -195f + gl * 0.6f
             // 12V-2x6: идёт со стороны платы (за видеокартой) и заходит в разъём сверху
-            out += listOf(V(92f, 133f, -90f), V(104f, 90f, zc), V(104f, -14f, zc), V(90f, -9f, zc), V(78f, -5f, zc)) to false
+            out += listOf(V(92f, 132f, -90f), V(104f, 120f, -90f), V(104f, 60f, zc), V(104f, -10f, zc), V(104f, -14f, zc), V(92f, -12f, zc), V(78f, -8f, zc)) to false
         }
         if ((st[Slot.HDD] ?: Status.NONE) != Status.NONE) {
-            out += listOf(V(-20f, 133f, -48f), V(-40f, 145f, 40f), V(-40f, 170f, 76f)) to false
+            out += listOf(V(-20f, 132f, -48f), V(-20f, 128f, -30f), V(-40f, 150f, 50f), V(-40f, 170f, 76f)) to false
         }
     }
     if (tubes) {
@@ -634,7 +636,6 @@ private fun DrawScope.decorate(fc: Face, d: Deco) {
                 else -> Color(0xFFF2F2F2)
             }
             quad(0.03f, 0.05f, 0.97f, 0.88f, screen.copy(alpha = fc.alpha))
-            drawLine(Color.White.copy(alpha = 0.22f * fc.alpha), at(0.1f, 0.15f), at(0.35f, 0.75f), 6f)
         }
         Kind.KEYBOARD -> if (fc.face == 4) {
             for (row in 1 until 5) { val t = row / 5f; drawLine(lineC, at(0.04f, t), at(0.96f, t), 1f) }
