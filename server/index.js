@@ -1,9 +1,13 @@
 // FuturePC — локальный сервер: отдаёт фронт, хранит сборку и ходит на Озон.
 import http from 'node:http';
+import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getProduct, isMock, shutdown, OZON_BASE } from './ozon.js';
+// флаги вместо переменных окружения — одинаково работают на Windows, macOS и Linux
+if (process.argv.includes('--demo')) process.env.OZON_MOCK = '1';
+if (process.argv.includes('--lan')) process.env.HOST ||= '0.0.0.0';
+const { getProduct, isMock, shutdown, OZON_BASE } = await import('./ozon.js');
 import { loadBuild, saveBuild } from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -86,6 +90,11 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`\n  FuturePC запущен:  http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  if (HOST === '0.0.0.0') {
+    const ips = Object.values(os.networkInterfaces()).flat()
+      .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
+    for (const ip of ips) console.log(`  С телефона (та же Wi-Fi сеть):  http://${ip}:${PORT}`);
+  }
   console.log(`  Озон: ${OZON_BASE}${isMock() ? '  (демо-режим, без реальных запросов)' : ''}\n`);
 });
 
