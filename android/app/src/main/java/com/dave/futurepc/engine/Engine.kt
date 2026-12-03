@@ -321,7 +321,7 @@ fun dimsOf(b: Build, s: Specs = Detect.specs(b)): BuildDims {
     if (coolPart.status != Status.NONE && coolText.isNotBlank()) {
         if (s.cooler?.type == "СЖО") {
             aio = coolPart.dims["rad"]?.let { Mm(it, Src.MANUAL) }
-                ?: rx("\\b(120|240|280|360|420)\\b").find(coolText)?.groupValues?.get(1)?.toIntOrNull()?.let { Mm(it, Src.TITLE) }
+                ?: rx("(?<!\\d)(120|240|280|360|420)(?!\\d)").find(coolText)?.groupValues?.get(1)?.toIntOrNull()?.let { Mm(it, Src.TITLE) }
                 ?: Mm(240, Src.TYPICAL)
         } else {
             coolerH = coolPart.dims["h"]?.let { Mm(it, Src.MANUAL) }
