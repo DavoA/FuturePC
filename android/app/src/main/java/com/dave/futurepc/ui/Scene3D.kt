@@ -352,17 +352,23 @@ private fun depthOrder(gs: List<Group>, toViewer: FloatArray): List<Group> {
     val indeg = IntArray(n)
     for (i in 0 until n) for (j in i + 1 until n) {
         val a = gs[i]; val b = gs[j]
-        var bestAxis = -1; var bestW = 0f; var aLow = false
+        // По каждой оси, вдоль которой коробки разделены, решаем, какая из них дальше.
+        // Если оси «голосуют» по-разному — коробки на экране не перекрываются, порядок не важен.
+        // (Раньше бралась одна «главная» ось — из-за этого появлялись циклы и плата
+        // рисовалась поверх видеокарты при крутом наклоне камеры.)
+        var aFirstVote: Boolean? = null
+        var conflict = false
         for (k in 0..2) {
-            val w = kotlin.math.abs(toViewer[k])
+            if (kotlin.math.abs(toViewer[k]) < 1e-3f) continue
             val sepAB = a.max.at(k) <= b.min.at(k) + 0.5f // a с меньшей стороны
             val sepBA = b.max.at(k) <= a.min.at(k) + 0.5f
-            if ((sepAB || sepBA) && w > bestW) { bestAxis = k; bestW = w; aLow = sepAB }
+            if (!sepAB && !sepBA) continue
+            // зритель со стороны «+» по оси → дальше та коробка, что с меньшей стороны
+            val vote = sepAB == (toViewer[k] > 0)
+            if (aFirstVote == null) aFirstVote = vote else if (aFirstVote != vote) conflict = true
         }
-        if (bestAxis < 0 || bestW < 1e-3f) continue
-        // зритель со стороны «+» по оси → ближе та коробка, что с большей стороны
-        val viewerHigh = toViewer[bestAxis] > 0
-        val aFirst = aLow == viewerHigh
+        val aFirst = aFirstVote ?: continue
+        if (conflict) continue
         if (aFirst) { after[i] += j; indeg[j]++ } else { after[j] += i; indeg[i]++ }
     }
     val out = ArrayList<Group>(n)
