@@ -51,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dave.futurepc.engine.Detect
+import com.dave.futurepc.engine.Mm
+import com.dave.futurepc.engine.dimsOf
 import com.dave.futurepc.engine.formatAmd
 import com.dave.futurepc.model.SearchItem
 import com.dave.futurepc.model.Slot
@@ -211,6 +213,26 @@ fun PartSheet(state: AppState, slot: Slot, onOpenUrl: (String) -> Unit, onClose:
                 }
             }
 
+            // --- размеры (для проверки «влезет ли») ---
+            if (part.status != Status.NONE && slot in setOf(Slot.GPU, Slot.COOLER, Slot.CASE)) {
+                val d = dimsOf(state.build)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("РАЗМЕРЫ, ММ", style = T.caps)
+                    when (slot) {
+                        Slot.GPU -> DimField(slot, "len", "Длина видеокарты", part.dims["len"], d.gpuLen, state)
+                        Slot.COOLER -> if (d.aio != null) DimField(slot, "rad", "Радиатор СЖО (240 / 280 / 360)", part.dims["rad"], d.aio, state)
+                            else DimField(slot, "h", "Высота кулера", part.dims["h"], d.coolerH, state)
+                        Slot.CASE -> {
+                            DimField(slot, "gpuMax", "Макс. длина видеокарты", part.dims["gpuMax"], d.caseGpuMax, state)
+                            DimField(slot, "coolerMax", "Макс. высота кулера", part.dims["coolerMax"], d.caseCoolerMax, state)
+                            DimField(slot, "radMax", "Макс. радиатор СЖО", part.dims["radMax"], d.caseRadMax, state)
+                        }
+                        else -> {}
+                    }
+                    Text("Пусто — значение подставится автоматически. Точные цифры есть в характеристиках товара на Озоне.", style = T.small)
+                }
+            }
+
             // --- характеристики ---
             val details = Detect.details(slot, part)
             if (details.isNotEmpty()) {
@@ -309,5 +331,24 @@ private fun ago(at: Long): String {
         m < 60 -> "$m мин назад"
         m < 60 * 24 -> "${m / 60} ч назад"
         else -> "${m / 60 / 24} дн назад"
+    }
+}
+
+@Composable
+private fun DimField(slot: Slot, key: String, label: String, manual: Int?, auto: Mm?, state: AppState) {
+    var text by remember(slot, key) { mutableStateOf(manual?.toString().orEmpty()) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = T.body, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(10.dp))
+        FField(
+            text,
+            { v ->
+                text = v.filter { it.isDigit() }.take(3)
+                state.setDim(slot, key, text.toIntOrNull())
+            },
+            auto?.let { if (manual == null) "${it.v} · ${it.src.label}" else "${it.v}" } ?: "мм",
+            Modifier.width(150.dp),
+            number = true,
+        )
     }
 }

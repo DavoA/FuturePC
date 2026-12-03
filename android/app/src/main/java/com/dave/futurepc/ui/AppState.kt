@@ -7,6 +7,8 @@ import com.dave.futurepc.engine.Detect
 import com.dave.futurepc.engine.Specs
 import com.dave.futurepc.engine.formatAmd
 import com.dave.futurepc.model.Build
+import com.dave.futurepc.model.MyGame
+import com.dave.futurepc.model.Settings
 import com.dave.futurepc.model.Offer
 import com.dave.futurepc.model.Part
 import com.dave.futurepc.model.SearchItem
@@ -28,6 +30,28 @@ class AppState(
 ) {
     var build by mutableStateOf(store.load())
         private set
+    var settings by mutableStateOf(store.loadSettings())
+        private set
+
+    init { Palette.dark = settings.dark }
+
+    private fun set(s: Settings) {
+        settings = s
+        store.saveSettings(s)
+        Palette.dark = s.dark
+    }
+
+    fun toggleDark() = set(settings.copy(dark = !settings.dark))
+    fun toggleRgb() = set(settings.copy(rgb = !settings.rgb))
+    fun toggleCables() = set(settings.copy(cables = !settings.cables))
+    fun setOnlyMine(v: Boolean) = set(settings.copy(onlyMyGames = v))
+    fun addGame(g: MyGame) { if (settings.games.none { it.id == g.id }) set(settings.copy(games = settings.games + g)) }
+    fun removeGame(id: String) = set(settings.copy(games = settings.games.filterNot { it.id == id }))
+
+    /** Размер детали вручную (null — убрать и считать автоматически). */
+    fun setDim(slot: Slot, key: String, value: Int?) = update(slot) { p ->
+        p.copy(dims = if (value == null || value <= 0) p.dims - key else p.dims + (key to value))
+    }
     val specs: Specs get() = Detect.specs(build)
 
     /** Открытый редактор детали. */

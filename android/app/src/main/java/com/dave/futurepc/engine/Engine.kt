@@ -285,6 +285,69 @@ object Detect {
     }
 }
 
+// ---------------- размеры ----------------
+
+/** Откуда взято значение: введено руками, найдено в названии или типичное для модели. */
+enum class Src(val label: String) { MANUAL("вручную"), TITLE("из названия"), TYPICAL("типично") }
+
+data class Mm(val v: Int, val src: Src)
+
+data class BuildDims(
+    val gpuLen: Mm?, val aio: Mm?, val coolerH: Mm?,
+    val caseGpuMax: Mm?, val caseCoolerMax: Mm?, val caseRadMax: Mm?, val caseChosen: Boolean,
+) {
+    val gpuFits get() = gpuLen == null || caseGpuMax == null || gpuLen.v <= caseGpuMax.v
+    val coolerFits get() = coolerH == null || caseCoolerMax == null || coolerH.v <= caseCoolerMax.v
+    val aioFits get() = aio == null || caseRadMax == null || aio.v <= caseRadMax.v
+}
+
+private fun mmIn(t: String, range: IntRange): Int? =
+    rx("(\\d{2,3})\\s?(мм|mm)").findAll(t).mapNotNull { it.groupValues[1].toIntOrNull() }.firstOrNull { it in range }
+
+fun dimsOf(b: Build, s: Specs = Detect.specs(b)): BuildDims {
+    val gpuPart = b[Slot.GPU]
+    val gpuText = listOfNotNull(gpuPart.offer?.title, gpuPart.name).joinToString(" ")
+    val gpuLen = when {
+        gpuPart.status == Status.NONE -> null
+        gpuPart.dims["len"] != null -> Mm(gpuPart.dims.getValue("len"), Src.MANUAL)
+        mmIn(gpuText, 150..420) != null -> Mm(mmIn(gpuText, 150..420)!!, Src.TITLE)
+        else -> Mm(typicalGpuLen(gpuText, s.gpu), Src.TYPICAL)
+    }
+
+    val coolPart = b[Slot.COOLER]
+    val coolText = listOfNotNull(coolPart.offer?.title, coolPart.name).joinToString(" ")
+    var aio: Mm? = null
+    var coolerH: Mm? = null
+    if (coolPart.status != Status.NONE && coolText.isNotBlank()) {
+        if (s.cooler?.type == "СЖО") {
+            aio = coolPart.dims["rad"]?.let { Mm(it, Src.MANUAL) }
+                ?: rx("\\b(120|240|280|360|420)\\b").find(coolText)?.groupValues?.get(1)?.toIntOrNull()?.let { Mm(it, Src.TITLE) }
+                ?: Mm(240, Src.TYPICAL)
+        } else {
+            coolerH = coolPart.dims["h"]?.let { Mm(it, Src.MANUAL) }
+                ?: mmIn(coolText, 100..190)?.let { Mm(it, Src.TITLE) }
+                ?: Mm(155, Src.TYPICAL)
+        }
+    }
+
+    val casePart = b[Slot.CASE]
+    val form = s.case?.form ?: "ATX"
+    val (g, c, r) = when (form) { "Mini-ITX" -> Triple(300, 70, 240); "mATX" -> Triple(330, 160, 280); else -> Triple(380, 170, 360) }
+    val chosen = casePart.status != Status.NONE
+    fun lim(key: String, def: Int) = casePart.dims[key]?.let { Mm(it, Src.MANUAL) } ?: if (chosen) Mm(def, Src.TYPICAL) else null
+    return BuildDims(gpuLen, aio, coolerH, lim("gpuMax", g), lim("coolerMax", c), lim("radMax", r), chosen)
+}
+
+private fun typicalGpuLen(t: String, g: GpuSpec?): Int = when {
+    rx("2X|Dual|Twin|Ventus 2|Windforce 2|Compact|SFF|\\bITX").has(t) -> 242
+    rx("3X|Trio|TUF|Strix|Aorus|Eagle|Gaming OC|Windforce|Suprim|Gaming X|Nitro|Phantom|Gamerock").has(t) -> 305
+    else -> when (g?.name) {
+        "GeForce RTX 5090" -> 340; "GeForce RTX 5080" -> 304; "GeForce RTX 5070 Ti" -> 300; "GeForce RTX 5070" -> 250
+        "GeForce RTX 5060 Ti" -> 230; "GeForce RTX 5060" -> 200; "GeForce RTX 4090" -> 330; "GeForce RTX 4080 Super" -> 310
+        "Radeon RX 9070 XT" -> 300; "Radeon RX 9070" -> 280; else -> 270
+    }
+}
+
 // ---------------- деньги ----------------
 
 data class Totals(val bought: Double, val left: Double, val unknown: Int, val boughtCount: Int, val chosen: Int) {
@@ -381,6 +444,27 @@ fun compatibility(b: Build, s: Specs = Detect.specs(b)): List<Check> {
     }
     if (b[Slot.SSD].status == Status.NONE && b[Slot.HDD].status != Status.NONE) r += Check(Level.WARN, "Нет SSD", "Систему и игры лучше ставить на SSD, а HDD оставить под хранение.")
     if (b[Slot.SSD].status == Status.NONE && b[Slot.HDD].status == Status.NONE && cpu != null) r += Check(Level.WARN, "Нет накопителя", "Добавь SSD — без него системе некуда встать.")
+    val d = dimsOf(b, s)
+    if (d.caseChosen) {
+        d.gpuLen?.let { len ->
+            val max = d.caseGpuMax!!.v
+            r += when {
+                len.v > max -> Check(Level.ERROR, "Видеокарта не влезет", "${len.v} мм (${len.src.label}), а корпус берёт до $max мм.")
+                len.v > max - 15 -> Check(Level.WARN, "Видеокарта впритык", "${len.v} мм при лимите $max мм — запас меньше 15 мм, кабелю питания может не хватить места.")
+                else -> Check(Level.OK, "Видеокарта ${len.v} мм", "Влезает: корпус до $max мм.")
+            }
+        }
+        d.coolerH?.let { h ->
+            val max = d.caseCoolerMax!!.v
+            r += if (h.v > max) Check(Level.ERROR, "Кулер не влезет", "Высота ${h.v} мм (${h.src.label}), а корпус — до $max мм. Боковая крышка не закроется.")
+            else Check(Level.OK, "Кулер ${h.v} мм", "Влезает: корпус до $max мм.")
+        }
+        d.aio?.let { a ->
+            val max = d.caseRadMax!!.v
+            r += if (a.v > max) Check(Level.ERROR, "Радиатор не влезет", "СЖО ${a.v} мм, а корпус берёт радиатор до $max мм.")
+            else Check(Level.OK, "СЖО ${a.v} мм", "Радиатор влезает: корпус до $max мм.")
+        }
+    }
     val mon = s.monitor
     if (mon?.res != null && gpu != null) {
         if (mon.res == Res.UHD && gpu.perf < 130) r += Check(Level.INFO, "4K-монитор", "${gpu.name} в 4K тянет тяжёлые игры с ${gpu.up.substringBefore(' ')} — включай апскейлинг.")
@@ -392,20 +476,71 @@ fun compatibility(b: Build, s: Specs = Detect.specs(b)): List<Check> {
 
 // ---------------- игры ----------------
 
-data class Game(val name: String, val preset: String, val gpu: Double, val cpu: Double, val cap: Int? = null, val esport: Boolean = false, val rt: Boolean = false)
+data class Game(val id: String, val name: String, val preset: String, val gpu: Double, val cpu: Double, val cap: Int? = null, val esport: Boolean = false, val rt: Boolean = false)
 
+/** Игры, которые показываются всегда (если не включено «только мои»). */
 val GAMES = listOf(
-    Game("Counter-Strike 2", "Высокие", 420.0, 620.0, esport = true),
-    Game("Valorant", "Высокие", 650.0, 820.0, esport = true),
-    Game("Fortnite", "Эпик, без RT", 135.0, 330.0),
-    Game("Apex Legends", "Высокие", 230.0, 300.0, cap = 300),
-    Game("Cyberpunk 2077", "Ультра, без RT", 92.0, 190.0),
-    Game("Cyberpunk 2077", "RT Ультра", 48.0, 150.0, rt = true),
-    Game("Red Dead Redemption 2", "Высокие", 105.0, 200.0),
-    Game("Baldur's Gate 3", "Ультра", 125.0, 140.0),
-    Game("Black Myth: Wukong", "Высокие", 68.0, 160.0),
-    Game("Elden Ring", "Максимум", 95.0, 140.0, cap = 60),
+    Game("cs2", "Counter-Strike 2", "Высокие", 420.0, 620.0, esport = true),
+    Game("valorant", "Valorant", "Высокие", 650.0, 820.0, esport = true),
+    Game("fortnite", "Fortnite", "Эпик, без RT", 135.0, 330.0),
+    Game("apex", "Apex Legends", "Высокие", 230.0, 300.0, cap = 300),
+    Game("cyberpunk", "Cyberpunk 2077", "Ультра, без RT", 92.0, 190.0),
+    Game("cyberpunk-rt", "Cyberpunk 2077", "RT Ультра", 48.0, 150.0, rt = true),
+    Game("rdr2", "Red Dead Redemption 2", "Высокие", 105.0, 200.0),
+    Game("bg3", "Baldur's Gate 3", "Ультра", 125.0, 140.0),
+    Game("wukong", "Black Myth: Wukong", "Высокие", 68.0, 160.0),
+    Game("eldenring", "Elden Ring", "Максимум", 95.0, 140.0, cap = 60),
 )
+
+/** Библиотека для «Добавить игру». Значения — грубая оценка: 1440p, RTX 5070 / 9800X3D. */
+val LIBRARY = GAMES + listOf(
+    Game("gta5", "GTA V", "Высокие", 160.0, 220.0, cap = 187),
+    Game("minecraft", "Minecraft (Java)", "Без шейдеров", 400.0, 350.0, esport = true),
+    Game("dota2", "Dota 2", "Высокие", 300.0, 350.0, esport = true),
+    Game("lol", "League of Legends", "Высокие", 500.0, 600.0, esport = true),
+    Game("pubg", "PUBG", "Высокие", 170.0, 260.0),
+    Game("warzone", "Call of Duty: Warzone", "Высокие", 140.0, 220.0),
+    Game("bf6", "Battlefield 6", "Высокие", 115.0, 190.0),
+    Game("rivals", "Marvel Rivals", "Высокие", 120.0, 220.0),
+    Game("tarkov", "Escape from Tarkov", "Высокие", 110.0, 120.0),
+    Game("rust", "Rust", "Высокие", 110.0, 130.0),
+    Game("helldivers2", "Helldivers 2", "Высокие", 95.0, 130.0),
+    Game("forza5", "Forza Horizon 5", "Экстрим", 140.0, 220.0),
+    Game("witcher3", "The Witcher 3 Next-Gen", "Ультра, без RT", 110.0, 170.0),
+    Game("hogwarts", "Hogwarts Legacy", "Ультра, без RT", 80.0, 140.0),
+    Game("spiderman2", "Marvel's Spider-Man 2", "Высокие", 85.0, 150.0),
+    Game("indiana", "Indiana Jones and the Great Circle", "Высокие", 90.0, 180.0),
+    Game("acshadows", "Assassin's Creed Shadows", "Высокие", 65.0, 120.0),
+    Game("starfield", "Starfield", "Высокие", 70.0, 110.0),
+    Game("alanwake2", "Alan Wake 2", "Высокие, без RT", 55.0, 150.0),
+    Game("stalker2", "S.T.A.L.K.E.R. 2", "Высокие", 60.0, 90.0),
+    Game("mhwilds", "Monster Hunter Wilds", "Высокие", 65.0, 100.0),
+    Game("poe2", "Path of Exile 2", "Высокие", 120.0, 150.0),
+    Game("msfs2024", "Microsoft Flight Simulator 2024", "Высокие", 60.0, 55.0),
+    Game("warhammer3", "Total War: Warhammer III", "Высокие", 90.0, 110.0),
+)
+
+/** Профили нагрузки для своей игры, которой нет в библиотеке. */
+enum class GameProfile(val id: String, val label: String, val hint: String, val gpu: Double, val cpu: Double, val esport: Boolean = false, val rt: Boolean = false) {
+    ESPORT("esport", "Киберспорт", "CS2, Valorant, Dota", 500.0, 650.0, esport = true),
+    LIGHT("light", "Лёгкая / инди", "Hades, Stardew, Terraria", 300.0, 400.0),
+    ONLINE("online", "Онлайн-шутер", "Warzone, PUBG, Apex", 160.0, 250.0),
+    AAA("aaa", "Современная AAA", "RDR2, Witcher 3, Forza", 95.0, 180.0),
+    HEAVY("heavy", "Тяжёлая AAA (UE5)", "Wukong, Stalker 2", 60.0, 120.0),
+    RT("rt", "С трассировкой лучей", "Cyberpunk RT, Alan Wake 2 RT", 45.0, 140.0, rt = true),
+    CPU("cpu", "Стратегия / симулятор", "Total War, MSFS, Factorio", 140.0, 90.0);
+
+    companion object {
+        fun byId(id: String?) = entries.firstOrNull { it.id == id }
+    }
+}
+
+/** Игра для расчёта по записи пользователя. */
+fun gameFor(id: String, name: String, profile: String?): Game? {
+    LIBRARY.firstOrNull { it.id == id }?.let { return it }
+    val p = GameProfile.byId(profile) ?: return null
+    return Game(id, name, p.label, p.gpu, p.cpu, esport = p.esport, rt = p.rt)
+}
 
 enum class Limit(val label: String) { GPU("GPU"), CPU("CPU"), CAP("ЛИМИТ") }
 data class Fps(val fps: Int, val limit: Limit)

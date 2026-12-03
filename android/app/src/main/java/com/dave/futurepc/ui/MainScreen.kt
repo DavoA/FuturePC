@@ -42,6 +42,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -76,7 +78,12 @@ import com.dave.futurepc.engine.GAMES
 import com.dave.futurepc.engine.Level
 import com.dave.futurepc.engine.Res
 import com.dave.futurepc.engine.Specs
+import com.dave.futurepc.engine.BuildDims
+import com.dave.futurepc.engine.GameProfile
+import com.dave.futurepc.engine.LIBRARY
 import com.dave.futurepc.engine.compatibility
+import com.dave.futurepc.engine.dimsOf
+import com.dave.futurepc.engine.gameFor
 import com.dave.futurepc.engine.estimateFps
 import com.dave.futurepc.engine.formatAmd
 import com.dave.futurepc.engine.fpsTier
@@ -84,6 +91,8 @@ import com.dave.futurepc.engine.power
 import com.dave.futurepc.engine.sumOf
 import com.dave.futurepc.engine.totals
 import com.dave.futurepc.model.Slot
+import com.dave.futurepc.ui.ASSEMBLY
+import com.dave.futurepc.model.MyGame
 import com.dave.futurepc.model.Status
 
 private enum class Tab(val label: String) { SPECS("Характеристики"), COMPAT("Совместимость"), GAMES("Игры") }
@@ -95,6 +104,8 @@ fun MainScreen(state: AppState, camera: SceneCamera, onOpenUrl: (String) -> Unit
     val specs = remember(build) { Detect.specs(build) }
     val checks = remember(build) { compatibility(build, specs) }
     val statuses = remember(build) { Slot.entries.associateWith { build[it].status } }
+    val dims = remember(build) { dimsOf(build, specs) }
+    var addingGame by remember { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(Tab.SPECS) }
     val snack = remember { SnackbarHostState() }
     val list = rememberLazyListState()
@@ -124,7 +135,7 @@ fun MainScreen(state: AppState, camera: SceneCamera, onOpenUrl: (String) -> Unit
             }
             item { Summary(state) }
             item {
-                SceneCard(state, camera, statuses)
+                SceneCard(state, camera, statuses, dims)
             }
             item {
                 SectionTitle("Детали") {
@@ -161,9 +172,9 @@ fun MainScreen(state: AppState, camera: SceneCamera, onOpenUrl: (String) -> Unit
             item { Spacer(Modifier.height(10.dp)) }
             item { Tabs(tab, checks) { tab = it } }
             when (tab) {
-                Tab.SPECS -> item { SpecsPanel(state, specs) }
+                Tab.SPECS -> item { SpecsPanel(state, specs, dims) }
                 Tab.COMPAT -> items(checks.size) { i -> CheckRow(checks[i]) }
-                Tab.GAMES -> item { GamesPanel(specs) }
+                Tab.GAMES -> item { GamesPanel(state, specs) { addingGame = true } }
             }
             item { Spacer(Modifier.height(if (state.selecting) 120.dp else 40.dp).navigationBarsPadding()) }
         }
@@ -193,6 +204,8 @@ fun MainScreen(state: AppState, camera: SceneCamera, onOpenUrl: (String) -> Unit
         }
     }
 
+    if (addingGame) AddGameSheet(state) { addingGame = false }
+
     state.editing?.let { slot ->
         PartSheet(state = state, slot = slot, onOpenUrl = onOpenUrl, onClose = { state.editing = null })
     }
@@ -211,6 +224,16 @@ private fun Header(state: AppState) {
                 Text(state.build.name, style = T.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             LiveDot()
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.size(38.dp).border(1.5.dp, Ink).clickable { state.toggleDark() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.size(18.dp)) {
+                    drawCircle(Ink, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+                    drawArc(Ink, -90f, 180f, true)
+                }
+            }
             Spacer(Modifier.width(8.dp))
             val spin = rememberInfiniteTransition(label = "spin")
             val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "a")
@@ -329,7 +352,7 @@ private fun Money(label: String, v: Double) {
 // ---------------- сцена ----------------
 
 @Composable
-private fun SceneCard(state: AppState, camera: SceneCamera, statuses: Map<Slot, Status>) {
+private fun SceneCard(state: AppState, camera: SceneCamera, statuses: Map<Slot, Status>, dims: BuildDims) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -342,6 +365,9 @@ private fun SceneCard(state: AppState, camera: SceneCamera, statuses: Map<Slot, 
             camera = camera,
             statuses = statuses,
             selected = state.editing,
+            dims = dims,
+            rgb = state.settings.rgb,
+            cables = state.settings.cables,
             onTap = { slot -> if (slot != null) { if (state.selecting) state.togglePick(slot) else state.editing = slot } },
         )
         Column(Modifier.padding(12.dp)) {
@@ -352,12 +378,35 @@ private fun SceneCard(state: AppState, camera: SceneCamera, statuses: Map<Slot, 
                 FChip("Сверху") { camera.yaw = View3D.TOP.yaw; camera.pitch = View3D.TOP.pitch; camera.lastTouch = System.currentTimeMillis() }
             }
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FChip(if (camera.desk) "Стол" else "Корпус", on = camera.desk) { camera.desk = !camera.desk }
-                FChip(if (camera.exploded) "Собрать" else "Разобрать", on = camera.exploded) { camera.exploded = !camera.exploded }
+                FChip(if (camera.exploded) "Собрать" else "Разобрать", on = camera.exploded) { camera.stopAssembly(); camera.exploded = !camera.exploded }
+                FChip(if (camera.assembly >= 0f) "Стоп" else "По шагам", on = camera.assembly >= 0f) {
+                    if (camera.assembly >= 0f) camera.stopAssembly() else camera.startAssembly()
+                }
+                FChip("Кабели", on = state.settings.cables) { state.toggleCables() }
+                FChip("RGB", on = state.settings.rgb) { state.toggleRgb() }
             }
         }
-        Row(Modifier.align(Alignment.BottomStart).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // подпись шага сборки
+        val step = camera.assembly
+        AnimatedVisibility(step >= 0f, modifier = Modifier.align(Alignment.BottomCenter), enter = fadeIn() + slideInVertically { it / 2 }, exit = fadeOut()) {
+            val i = step.toInt().coerceIn(0, ASSEMBLY.size - 1)
+            val (slot, tip) = ASSEMBLY[i]
+            Column(Modifier.fillMaxWidth().padding(12.dp).background(Ink).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("ШАГ ${i + 1}/${ASSEMBLY.size}", style = T.code.copy(color = Paper))
+                    Spacer(Modifier.width(10.dp))
+                    Text(slot.label, color = Paper, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                }
+                Text(tip, color = Paper.copy(alpha = 0.75f), fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth().height(3.dp).background(Paper.copy(alpha = 0.2f))) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth((step / ASSEMBLY.size).coerceIn(0f, 1f)).background(Paper))
+                }
+            }
+        }
+        if (camera.assembly < 0f) Row(Modifier.align(Alignment.BottomStart).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Legend(Status.BOUGHT, "Куплено"); Legend(Status.PLANNED, "Хочу"); Legend(Status.NONE, "Не выбрано")
         }
     }
@@ -371,7 +420,7 @@ private fun DotGrid() {
         var y = step / 2
         while (y < size.height) {
             var x = step / 2
-            while (x < size.width) { drawCircle(Color(0xFFDADADA), 1.1f, androidx.compose.ui.geometry.Offset(x, y)); x += step }
+            while (x < size.width) { drawCircle(Grid, 1.1f, androidx.compose.ui.geometry.Offset(x, y)); x += step }
             y += step
         }
     }
@@ -472,7 +521,7 @@ private fun Tabs(tab: Tab, checks: List<Check>, onTab: (Tab) -> Unit) {
 }
 
 @Composable
-private fun SpecsPanel(state: AppState, s: Specs) {
+private fun SpecsPanel(state: AppState, s: Specs, dims: BuildDims) {
     val b = state.build
     fun row(slot: Slot, v: String?, d: String?): Triple<Slot, String?, String?> = Triple(slot, v, d)
     fun gb(v: Int?) = v?.let { if (it >= 1000) "${it / 1000.0} ТБ".replace(".0 ", " ") else "$it ГБ" }
@@ -509,6 +558,35 @@ private fun SpecsPanel(state: AppState, s: Specs) {
                 if (desc != null) Text(desc, style = T.body.copy(fontSize = 13.sp))
             }
             Divider()
+        }
+        // размеры
+        val sizeRows = listOfNotNull(
+            dims.gpuLen?.let { "Длина видеокарты" to "${it.v} мм · ${it.src.label}" },
+            dims.coolerH?.let { "Высота кулера" to "${it.v} мм · ${it.src.label}" },
+            dims.aio?.let { "Радиатор СЖО" to "${it.v} мм · ${it.src.label}" },
+            dims.caseGpuMax?.let { "Корпус: видеокарта до" to "${it.v} мм · ${it.src.label}" },
+            dims.caseCoolerMax?.let { "Корпус: кулер до" to "${it.v} мм · ${it.src.label}" },
+            dims.caseRadMax?.let { "Корпус: радиатор до" to "${it.v} мм · ${it.src.label}" },
+        )
+        if (sizeRows.isNotEmpty()) {
+            Spacer(Modifier.height(18.dp))
+            Text("РАЗМЕРЫ", style = T.caps)
+            Spacer(Modifier.height(4.dp))
+            sizeRows.forEach { (k, v) ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(k, style = T.body, modifier = Modifier.weight(1f))
+                    Text(v, style = T.title.copy(fontSize = 14.sp))
+                }
+            }
+            val ok = dims.gpuFits && dims.coolerFits && dims.aioFits
+            Text(
+                when {
+                    !dims.caseChosen -> "Выбери корпус — проверю, всё ли влезет. Точные размеры можно ввести в карточке детали."
+                    ok -> "Всё влезает в корпус."
+                    else -> "Что-то не влезает — подробности во вкладке «Совместимость»."
+                },
+                style = T.small, modifier = Modifier.padding(top = 4.dp),
+            )
         }
         // энергопотребление
         val pw = power(s)
@@ -549,10 +627,11 @@ private fun CheckRow(c: Check) {
 }
 
 @Composable
-private fun GamesPanel(s: Specs) {
+private fun GamesPanel(state: AppState, s: Specs, onAdd: () -> Unit) {
     val monRes = s.monitor?.res
     var res by rememberSaveable(monRes) { mutableStateOf(monRes ?: Res.QHD) }
     var upscale by rememberSaveable { mutableStateOf(false) }
+    val mine = state.settings.games
     Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
         if (s.cpu == null || s.gpu == null) {
             Text("Нужны процессор и видеокарта с распознанной моделью — тогда посчитаю FPS.", style = T.body, modifier = Modifier.padding(vertical = 16.dp))
@@ -569,23 +648,38 @@ private fun GamesPanel(s: Specs) {
             Text("DLSS / FSR «Качество»", style = T.title)
         }
         if (monRes != null) Text("Разрешение взято с монитора: ${monRes.label}${s.monitor?.hz?.let { ", $it Гц" } ?: ""}", style = T.small, modifier = Modifier.padding(top = 4.dp))
-        Spacer(Modifier.height(8.dp))
-        val results = GAMES.map { it to estimateFps(s, it, res, upscale) }
-        val maxFps = results.maxOf { it.second?.fps ?: 0 }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            FChip("+ Добавить игру", on = true) { onAdd() }
+            if (mine.isNotEmpty()) FChip(if (state.settings.onlyMyGames) "Только мои" else "Все игры", on = state.settings.onlyMyGames) { state.setOnlyMine(!state.settings.onlyMyGames) }
+        }
+        Spacer(Modifier.height(4.dp))
+
+        val my = mine.mapNotNull { g -> gameFor(g.id, g.name, g.profile)?.let { it to true } }
+        val base = if (state.settings.onlyMyGames && my.isNotEmpty()) emptyList() else GAMES.filter { g -> mine.none { it.id == g.id } }.map { it to false }
+        val all = my + base
+        val results = all.map { (g, isMine) -> Triple(g, isMine, estimateFps(s, g, res, upscale)) }
+        val maxFps = results.maxOfOrNull { it.third?.fps ?: 0 } ?: 0
         val scaleMax = when { maxFps > 400 -> ((maxFps + 99) / 100) * 100; maxFps > 240 -> 300; else -> 240 }.toFloat()
         val hz = s.monitor?.hz ?: 144
-        results.forEach { (g, r) ->
-            if (r == null) return@forEach
+        if (my.isNotEmpty()) { Text("МОИ ИГРЫ", style = T.caps, modifier = Modifier.padding(top = 10.dp)) }
+        results.forEachIndexed { idx, (g, isMine, r) ->
+            if (r == null) return@forEachIndexed
+            if (!isMine && idx == my.size && my.isNotEmpty()) Text("ОСТАЛЬНЫЕ", style = T.caps, modifier = Modifier.padding(top = 14.dp))
             val w by animateFloatAsState((r.fps / scaleMax).coerceAtMost(1f), tween(1000, easing = FastOutSlowInEasing), label = "bar")
             val n by animateFloatAsState(r.fps.toFloat(), tween(900), label = "fps")
             Column(Modifier.padding(vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Column(Modifier.weight(1f)) {
-                        Text(g.name, style = T.title.copy(fontWeight = FontWeight.Bold))
+                        Text(g.name, style = T.title.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${g.preset} · ${res.label}", style = T.small)
                     }
                     Text(n.toInt().toString(), style = T.h1.copy(fontSize = 26.sp))
                     Text(" fps", style = T.small, modifier = Modifier.padding(bottom = 4.dp))
+                    if (isMine) {
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Default.Close, "Убрать", tint = Mute, modifier = Modifier.padding(bottom = 6.dp).size(18.dp).clickable { state.removeGame(g.id) })
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Box(Modifier.fillMaxWidth().height(12.dp)) {
@@ -609,9 +703,72 @@ private fun GamesPanel(s: Specs) {
         Text(
             "Примерная оценка для ${s.cpu.name} + ${s.gpu.name}: по относительной производительности железа и типичным тестам. " +
                 (if (mfg) "С генерацией кадров DLSS 4 (×2–×4) в одиночных играх FPS на экране будет кратно выше. " else "") +
-                "Пунктир — 60 и ${hz} Гц.",
+                "Пунктир — 60 и $hz Гц.",
             style = T.small, modifier = Modifier.padding(vertical = 14.dp),
         )
+    }
+}
+
+/** Добавить игру: из библиотеки или свою по профилю нагрузки. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun AddGameSheet(state: AppState, onClose: () -> Unit) {
+    val sheet = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var q by remember { mutableStateOf("") }
+    var profile by remember { mutableStateOf(GameProfile.AAA) }
+    val mine = state.settings.games.map { it.id }.toSet()
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = sheet,
+        shape = androidx.compose.ui.graphics.RectangleShape,
+        containerColor = Paper,
+        dragHandle = { Box(Modifier.padding(vertical = 10.dp).size(40.dp, 4.dp).background(Ink)) },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding()
+                .padding(horizontal = 20.dp).padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Добавить игру", style = T.h1.copy(fontSize = 24.sp), modifier = Modifier.weight(1f))
+                Icon(Icons.Default.Close, "Закрыть", tint = Ink, modifier = Modifier.size(28.dp).clickable(onClick = onClose))
+            }
+            FField(q, { q = it }, "Название игры", Modifier.fillMaxWidth())
+            val found = LIBRARY.filter { q.isBlank() || it.name.contains(q.trim(), ignoreCase = true) }
+            if (found.isNotEmpty()) {
+                Text("ИЗ БИБЛИОТЕКИ", style = T.caps)
+                Column(Modifier.border(1.5.dp, Ink)) {
+                    found.forEachIndexed { i, g ->
+                        val added = g.id in mine
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = !added) { state.addGame(MyGame(g.id, g.name)); state.message = "${g.name} — добавлена" }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(g.name, style = T.title)
+                                Text(g.preset, style = T.small)
+                            }
+                            if (added) Icon(Icons.Default.Check, null, tint = Ink, modifier = Modifier.size(18.dp))
+                            else Text("+", style = T.h2)
+                        }
+                        if (i < found.size - 1) Divider()
+                    }
+                }
+            }
+            if (q.isNotBlank()) {
+                Text("НЕТ В СПИСКЕ? ДОБАВЬ ПО ТИПУ НАГРУЗКИ", style = T.caps)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GameProfile.entries.forEach { p -> FChip(p.label, on = p == profile) { profile = p } }
+                }
+                Text("Похоже на: ${profile.hint}", style = T.small)
+                FButton("Добавить «${q.trim()}»", modifier = Modifier.fillMaxWidth()) {
+                    val id = "custom-" + q.trim().lowercase().replace(Regex("[^a-zа-я0-9]+"), "-")
+                    state.addGame(MyGame(id, q.trim(), profile.id))
+                    state.message = "${q.trim()} — добавлена"
+                    q = ""
+                }
+            }
+        }
     }
 }
 

@@ -73,6 +73,9 @@ data class Part(
     val sku: String = "",
     val paid: Double? = null,
     val offer: Offer? = null,
+    /** Размеры, введённые вручную (мм): len — длина видеокарты, h — высота кулера,
+     *  rad — радиатор СЖО, gpuMax/coolerMax/radMax — ограничения корпуса. */
+    val dims: Map<String, Int> = emptyMap(),
 ) {
     /** Цена для подсчётов: для купленного — сколько заплатил, иначе цена Озона. */
     val price: Double?
@@ -88,6 +91,7 @@ data class Part(
     fun toJson(): JSONObject = JSONObject()
         .put("status", status.id).put("name", name).put("sku", sku)
         .put("paid", paid ?: JSONObject.NULL).put("offer", offer?.toJson() ?: JSONObject.NULL)
+        .put("dims", JSONObject().also { o -> dims.forEach { (k, v) -> o.put(k, v) } })
 
     companion object {
         fun fromJson(o: JSONObject?): Part {
@@ -98,6 +102,7 @@ data class Part(
                 sku = o.optString("sku"),
                 paid = if (o.isNull("paid") || !o.has("paid")) null else o.optDouble("paid"),
                 offer = Offer.fromJson(o.optJSONObject("offer")),
+                dims = o.optJSONObject("dims")?.let { d -> d.keys().asSequence().associateWith { d.optInt(it) }.filterValues { it > 0 } } ?: emptyMap(),
             )
         }
     }
@@ -151,3 +156,24 @@ data class SearchItem(
 )
 
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
+
+/** Своя игра: либо из библиотеки (id), либо придуманная по профилю нагрузки. */
+data class MyGame(val id: String, val name: String, val profile: String? = null) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("profile", profile ?: JSONObject.NULL)
+
+    companion object {
+        fun fromJson(o: JSONObject): MyGame? {
+            val id = o.optString("id").ifBlank { return null }
+            return MyGame(id, o.optString("name"), if (o.isNull("profile")) null else o.optString("profile").ifBlank { null })
+        }
+    }
+}
+
+/** Настройки вида. */
+data class Settings(
+    val dark: Boolean = false,
+    val rgb: Boolean = false,
+    val cables: Boolean = true,
+    val games: List<MyGame> = emptyList(),
+    val onlyMyGames: Boolean = false,
+)

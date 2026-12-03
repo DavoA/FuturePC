@@ -24,7 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.dave.futurepc.model.Slot
@@ -34,6 +36,8 @@ import com.dave.futurepc.ozon.OzonClient
 import com.dave.futurepc.ui.AppState
 import com.dave.futurepc.ui.FuturePcTheme
 import com.dave.futurepc.ui.MainScreen
+import com.dave.futurepc.ui.Palette
+import com.dave.futurepc.ui.Paper
 import com.dave.futurepc.ui.SceneCamera
 import kotlinx.coroutines.delay
 
@@ -48,6 +52,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var checkLayer: LinearLayout
     private lateinit var compose: ComposeView
     private var checkBack: OnBackPressedCallback? = null
+    val camera = SceneCamera()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -76,7 +81,6 @@ class MainActivity : ComponentActivity() {
             insets
         }
 
-        val camera = SceneCamera()
         compose = ComposeView(this).apply {
             setBackgroundColor(Color.WHITE)
             setContent {
@@ -88,6 +92,16 @@ class MainActivity : ComponentActivity() {
                     }
                     Box(Modifier.fillMaxSize().statusBarsPadding()) {
                         MainScreen(state, camera, onOpenUrl = ::openUrl)
+                    }
+                    // тёмная тема: фон окна и цвет иконок статус-бара
+                    LaunchedEffect(Palette.dark) {
+                        val bg = Paper.toArgb()
+                        root.setBackgroundColor(bg)
+                        setBackgroundColor(bg)
+                        WindowCompat.getInsetsController(window, window.decorView).apply {
+                            isAppearanceLightStatusBars = !Palette.dark
+                            isAppearanceLightNavigationBars = !Palette.dark
+                        }
                     }
                     LaunchedEffect(Unit) {
                         snapshotFlow { state.checkUrl }.collect { url -> if (url != null) showCheck(url) }

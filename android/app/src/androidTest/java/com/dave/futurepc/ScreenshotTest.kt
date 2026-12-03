@@ -53,6 +53,18 @@ class ScreenshotTest {
         shot("3_selecting")
         inst.runOnMainSync { a.state.selecting = false; a.state.picked = emptySet() }
 
+        // пошаговая сборка с кабелями и RGB
+        inst.runOnMainSync { if (!a.state.settings.rgb) a.state.toggleRgb(); a.camera.startAssembly() }
+        Thread.sleep(6500)
+        shot("5_assembly")
+        Thread.sleep(9000)
+        shot("6_assembled_rgb")
+        // тёмная тема + стол
+        inst.runOnMainSync { a.state.toggleDark(); a.camera.desk = true }
+        Thread.sleep(2500)
+        shot("7_dark_desk")
+        inst.runOnMainSync { a.state.toggleDark(); a.camera.desk = false; a.state.toggleRgb() }
+
         val log = StringBuilder()
         runBlocking {
             withContext(Dispatchers.Main) {

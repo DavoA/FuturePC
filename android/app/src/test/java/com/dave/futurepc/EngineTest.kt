@@ -6,6 +6,9 @@ import com.dave.futurepc.engine.Level
 import com.dave.futurepc.engine.Limit
 import com.dave.futurepc.engine.Res
 import com.dave.futurepc.engine.compatibility
+import com.dave.futurepc.engine.dimsOf
+import com.dave.futurepc.engine.gameFor
+import com.dave.futurepc.engine.Src
 import com.dave.futurepc.engine.estimateFps
 import com.dave.futurepc.engine.formatAmd
 import com.dave.futurepc.engine.sumOf
@@ -75,5 +78,25 @@ class EngineTest {
         assertEquals("3117051557", OzonClient.normalize("3117051557").first)
         assertEquals("1637461565", OzonClient.normalize("Посмотри https://am.ozon.com/product/foo-1637461565/?x=1").first)
         assertEquals("3117051557", OzonClient.skuFromUrl("https://am.ozon.com/product/gigabyte-x870m-3117051557/"))
+    }
+
+    @Test fun dimsAndFit() {
+        val b = Build.DEFAULT
+            .with(Slot.GPU, Part(Status.PLANNED, "MSI GeForce RTX 5070 VENTUS 3X OC 12 ГБ"))
+            .with(Slot.CASE, Part(Status.PLANNED, "Корпус mATX Mini-Tower", dims = mapOf("gpuMax" to 290)))
+            .with(Slot.COOLER, Part(Status.PLANNED, "Система водяного охлаждения DeepCool LE360"))
+        val d = dimsOf(b)
+        assertEquals(305, d.gpuLen!!.v); assertEquals(Src.TYPICAL, d.gpuLen!!.src)
+        assertEquals(360, d.aio!!.v)
+        assertEquals(290, d.caseGpuMax!!.v); assertEquals(280, d.caseRadMax!!.v)
+        val c = compatibility(b)
+        assertTrue(c.any { it.level == Level.ERROR && it.title.contains("Видеокарта не влезет") })
+        assertTrue(c.any { it.level == Level.ERROR && it.title.contains("Радиатор") })
+    }
+
+    @Test fun customGames() {
+        assertEquals("GTA V", gameFor("gta5", "", null)!!.name)
+        val g = gameFor("custom-x", "Моя игра", "heavy")!!
+        assertNotNull(estimateFps(Detect.specs(Build.DEFAULT), g, Res.QHD, false))
     }
 }

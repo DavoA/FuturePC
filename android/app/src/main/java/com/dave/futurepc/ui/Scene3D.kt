@@ -2,6 +2,7 @@ package com.dave.futurepc.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,88 +27,148 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import com.dave.futurepc.engine.BuildDims
 import com.dave.futurepc.model.Slot
 import com.dave.futurepc.model.Status
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 // ---------------- геометрия сцены ----------------
-// Единицы — условные «миллиметры». X — поперёк корпуса (плата у правой стенки),
-// Y — вниз, Z — к передней панели. Центр корпуса = (0,0,0), стол на y = 226.
+// Единицы ≈ миллиметры. X — поперёк корпуса (плата у правой стенки), Y — вниз,
+// Z — к передней панели. Центр корпуса = (0,0,0), стол на y = 226.
 
-private enum class Kind { SHELL, PLAIN, GPU, FINS, PSU, MONITOR, KEYBOARD, MOUSE }
+private enum class Kind { SHELL, PLAIN, GPU, FINS, PUMP, RADIATOR, PSU, RAM, MONITOR, KEYBOARD, MOUSE }
 
 private class Box(val slot: Slot, val x: Float, val y: Float, val z: Float, val w: Float, val h: Float, val d: Float, val kind: Kind = Kind.PLAIN)
 
-private val BOXES = listOf(
-    Box(Slot.CASE, 0f, 0f, 0f, 230f, 450f, 470f, Kind.SHELL),
-    Box(Slot.MOTHERBOARD, 108f, -55f, -40f, 6f, 300f, 290f),
-    Box(Slot.CPU, 100f, -125f, -55f, 8f, 48f, 48f),
-    Box(Slot.COOLER, 48f, -125f, -55f, 92f, 118f, 46f, Kind.FINS),
-    Box(Slot.RAM, 88f, -122f, 12f, 34f, 116f, 6f),
-    Box(Slot.RAM, 88f, -122f, 26f, 34f, 116f, 6f),
-    Box(Slot.GPU, 44f, 22f, -20f, 118f, 52f, 300f, Kind.GPU),
-    Box(Slot.SSD, 101.5f, -42f, 70f, 5f, 22f, 80f),
-    Box(Slot.HDD, -30f, 175f, 150f, 100f, 26f, 146f),
-    Box(Slot.PSU, 22f, 176f, -128f, 150f, 84f, 170f, Kind.PSU),
-    Box(Slot.MONITOR, -520f, -60f, -20f, 560f, 320f, 22f, Kind.MONITOR),
-    Box(Slot.MONITOR, -520f, 158f, -28f, 34f, 116f, 16f),
-    Box(Slot.MONITOR, -520f, 221f, -20f, 190f, 10f, 120f),
-    Box(Slot.KEYBOARD, -520f, 219f, 250f, 420f, 14f, 140f, Kind.KEYBOARD),
-    Box(Slot.MOUSE, -225f, 216f, 262f, 62f, 20f, 104f, Kind.MOUSE),
-)
+/** Детали зависят от размеров: длина видеокарты, высота кулера или СЖО. */
+private fun layout(dims: BuildDims): List<Box> {
+    val list = ArrayList<Box>()
+    list += Box(Slot.CASE, 0f, 0f, 0f, 230f, 450f, 470f, Kind.SHELL)
+    list += Box(Slot.MOTHERBOARD, 108f, -55f, -40f, 6f, 300f, 290f)
+    list += Box(Slot.CPU, 100f, -125f, -55f, 8f, 48f, 48f)
+    val aio = dims.aio
+    if (aio != null) {
+        list += Box(Slot.COOLER, 90f, -125f, -55f, 12f, 58f, 58f, Kind.PUMP)
+        val len = aio.v.toFloat().coerceIn(120f, 430f)
+        list += Box(Slot.COOLER, 8f, -196f, 10f, 125f, 28f, len, Kind.RADIATOR)
+    } else {
+        val h = (dims.coolerH?.v ?: 155).toFloat().coerceIn(40f, 200f)
+        list += Box(Slot.COOLER, 92f - h / 2, -125f, -55f, h, 122f, 62f, Kind.FINS)
+    }
+    list += Box(Slot.RAM, 88f, -122f, 12f, 34f, 116f, 6f, Kind.RAM)
+    list += Box(Slot.RAM, 88f, -122f, 26f, 34f, 116f, 6f, Kind.RAM)
+    val gl = (dims.gpuLen?.v ?: 270).toFloat().coerceIn(150f, 430f)
+    list += Box(Slot.GPU, 44f, 22f, -195f + gl / 2, 118f, 52f, gl, Kind.GPU)
+    list += Box(Slot.SSD, 101.5f, -42f, 70f, 5f, 22f, 80f)
+    list += Box(Slot.HDD, -30f, 175f, 150f, 100f, 26f, 146f)
+    list += Box(Slot.PSU, 22f, 176f, -128f, 150f, 84f, 170f, Kind.PSU)
+    list += Box(Slot.MONITOR, -520f, -60f, -20f, 560f, 320f, 22f, Kind.MONITOR)
+    list += Box(Slot.MONITOR, -520f, 158f, -28f, 34f, 116f, 16f)
+    list += Box(Slot.MONITOR, -520f, 221f, -20f, 190f, 10f, 120f)
+    list += Box(Slot.KEYBOARD, -520f, 219f, 250f, 420f, 14f, 140f, Kind.KEYBOARD)
+    list += Box(Slot.MOUSE, -225f, 216f, 262f, 62f, 20f, 104f, Kind.MOUSE)
+    return list
+}
 
 private val EXPLODE = mapOf(
-    Slot.MOTHERBOARD to V(140f, 0f, 0f), Slot.CPU to V(-40f, -150f, 0f), Slot.COOLER to V(-190f, -60f, 0f),
+    Slot.MOTHERBOARD to V(140f, 0f, 0f), Slot.CPU to V(-40f, -150f, 0f), Slot.COOLER to V(-190f, -80f, 0f),
     Slot.RAM to V(-120f, -120f, 60f), Slot.GPU to V(-200f, 60f, 30f), Slot.SSD to V(-120f, 20f, 140f),
     Slot.HDD to V(-170f, 70f, 160f), Slot.PSU to V(-60f, 160f, -60f),
-    Slot.MONITOR to V(0f, -40f, -40f), Slot.KEYBOARD to V(0f, -30f, 40f), Slot.MOUSE to V(40f, -30f, 40f),
+    Slot.MONITOR to V(0f, -60f, -40f), Slot.KEYBOARD to V(0f, -40f, 60f), Slot.MOUSE to V(40f, -40f, 60f),
+)
+
+/** Порядок пошаговой сборки и подсказки к шагам. */
+val ASSEMBLY: List<Pair<Slot, String>> = listOf(
+    Slot.CASE to "Корпус: снять стекло, вынуть мелочь из коробки",
+    Slot.PSU to "Блок питания — вниз, вентилятором к полу (если есть фильтр)",
+    Slot.MOTHERBOARD to "Плата на стойки: сначала заглушка I/O, если она не встроена",
+    Slot.CPU to "Процессор: совместить треугольник с меткой на сокете, без усилия",
+    Slot.RAM to "Память в слоты A2 и B2 (второй и четвёртый от процессора) до щелчка",
+    Slot.COOLER to "Охлаждение: снять плёнку с подошвы, прижать крест-накрест",
+    Slot.SSD to "SSD в верхний слот M.2 — под радиатор платы",
+    Slot.HDD to "HDD в корзину: кабель SATA к плате и питание SATA от БП",
+    Slot.GPU to "Видеокарта в верхний PCIe x16, кабель 12V-2x6 — до упора",
+    Slot.MONITOR to "Монитор подключай к видеокарте, а не к плате",
+    Slot.KEYBOARD to "Клавиатура — в любой USB",
+    Slot.MOUSE to "Мышь. В BIOS: обновить прошивку и включить EXPO",
 )
 
 private data class V(val x: Float, val y: Float, val z: Float) {
     operator fun plus(o: V) = V(x + o.x, y + o.y, z + o.z)
+    operator fun minus(o: V) = V(x - o.x, y - o.y, z - o.z)
     operator fun times(k: Float) = V(x * k, y * k, z * k)
+    fun at(i: Int) = when (i) { 0 -> x; 1 -> y; else -> z }
 }
 
 enum class View3D(val yaw: Float, val pitch: Float) { ISO(38f, -20f), SIDE(90f, -4f), FRONT(0f, -8f), TOP(30f, -60f) }
 
-/** Как рисовать деталь — по статусу. */
-private class Look(val fill: Color, val top: Color, val side: Color, val edge: Color, val dashed: Boolean, val width: Float)
+/** Как рисовать деталь — по статусу и теме. */
+private class Look(val fill: Color, val top: Color, val side: Color, val edge: Color, val deco: Color, val dashed: Boolean, val width: Float, val solid: Boolean)
 
-private fun look(status: Status) = when (status) {
-    Status.BOUGHT -> Look(Color(0xFF141414), Color(0xFF2E2E2E), Color(0xFF1E1E1E), Color.Black, false, 2.2f)
-    Status.PLANNED -> Look(Color.White, Color(0xFFFAFAFA), Color(0xFFEFEFEF), Ink, false, 2.2f)
-    Status.NONE -> Look(Color(0x14FFFFFF), Color(0x14FFFFFF), Color(0x14FFFFFF), Dashed, true, 1.6f)
+private fun look(status: Status): Look {
+    val dark = Palette.dark
+    return when (status) {
+        Status.BOUGHT -> if (!dark) Look(Color(0xFF141414), Color(0xFF2E2E2E), Color(0xFF1E1E1E), Color.Black, Color(0xFF5E5E5E), false, 2.2f, true)
+        else Look(Color(0xFFE8E8E8), Color(0xFFFFFFFF), Color(0xFFD2D2D2), Color.Black, Color(0xFF8A8A8A), false, 2f, true)
+        Status.PLANNED -> if (!dark) Look(Color.White, Color(0xFFFAFAFA), Color(0xFFEFEFEF), Ink, Ink, false, 2.2f, false)
+        else Look(Color(0xFF0E0E0E), Color(0xFF1A1A1A), Color(0xFF141414), Ink, Ink, false, 2f, false)
+        Status.NONE -> Look(Paper.copy(alpha = 0.08f), Paper.copy(alpha = 0.08f), Paper.copy(alpha = 0.08f), Dashed, Dashed, true, 1.6f, false)
+    }
 }
 
-private class Face(val slot: Slot, val pts: List<Offset>, val depth: Float, val color: Color, val look: Look, val alpha: Float, val box: Box, val face: Int, val world: List<V>)
+private class Face(val slot: Slot, val pts: List<Offset>, val color: Color, val look: Look, val alpha: Float, val box: Box, val face: Int, val world: List<V>)
+private class Group(val slot: Slot, val min: V, val max: V, val depth: Float, val faces: List<Face>)
 
-/** Состояние камеры, которое переживает перерисовки. */
+/** Состояние камеры и сцены, которое переживает перерисовки. */
 class SceneCamera {
     var yaw by mutableStateOf(View3D.ISO.yaw)
     var pitch by mutableStateOf(View3D.ISO.pitch)
     var desk by mutableStateOf(false)
     var exploded by mutableStateOf(false)
     var lastTouch by mutableLongStateOf(0L)
+    /** Пошаговая сборка: номер запуска (0 — не запускалась) и текущий прогресс в шагах (-1 — выкл). */
+    var assemblyRun by mutableIntStateOf(0)
+    var assembly by mutableFloatStateOf(-1f)
     internal var hits: List<Pair<Slot, List<Offset>>> = emptyList()
+
+    fun startAssembly() {
+        exploded = false
+        assemblyRun++
+    }
+
+    fun stopAssembly() {
+        assembly = -1f
+        assemblyRun = 0
+    }
 }
 
 /**
- * Нативная 2.5D/3D-сцена: корпус с комплектующими и стол с периферией.
- * Каждая деталь — параллелепипеды, спроецированные с перспективой и отсортированные по глубине.
+ * Нативная 3D-сцена: корпус с комплектующими и стол с периферией. Детали — параллелепипеды
+ * с перспективой; порядок отрисовки считается для деталей целиком (см. depthOrder).
  */
 @Composable
 fun Scene3D(
     camera: SceneCamera,
     statuses: Map<Slot, Status>,
     selected: Slot?,
+    dims: BuildDims,
+    rgb: Boolean,
+    cables: Boolean,
     onTap: (Slot?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -115,7 +178,8 @@ fun Scene3D(
     val intro = remember { Animatable(0f) }
     val explode by animateFloatAsState(if (camera.exploded) 1f else 0f, tween(900, easing = FastOutSlowInEasing), label = "explode")
     val deskK by animateFloatAsState(if (camera.desk) 1f else 0f, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow), label = "desk")
-    var time by remember { mutableStateOf(0f) }
+    var time by remember { mutableFloatStateOf(0f) }
+    val boxes = remember(dims) { layout(dims) }
 
     // подпрыгивание детали при смене статуса
     val pulse = remember { Animatable(0f) }
@@ -133,13 +197,31 @@ fun Scene3D(
 
     LaunchedEffect(Unit) { intro.animateTo(1f, tween(1400, easing = FastOutSlowInEasing)) }
 
+    // пошаговая сборка: деталь за деталью с паузой
+    LaunchedEffect(camera.assemblyRun) {
+        if (camera.assemblyRun == 0) return@LaunchedEffect
+        val steps = ASSEMBLY.size
+        val anim = Animatable(0f)
+        camera.assembly = 0f
+        for (i in 0 until steps) {
+            val slot = ASSEMBLY[i].first
+            // периферию в режиме «Корпус» не показываем — и шаги по ней пропускаем
+            if (!slot.inCase && !camera.desk) { anim.snapTo(i + 1f); camera.assembly = anim.value; continue }
+            anim.animateTo(i + 1f, tween(750, easing = FastOutSlowInEasing)) { camera.assembly = value }
+            delay(900)
+        }
+        delay(600)
+        camera.assembly = -1f
+        camera.assemblyRun = 0
+    }
+
     // переход между видами
     LaunchedEffect(camera.yaw, camera.pitch) {
         launch { yawA.animateTo(camera.yaw, spring(stiffness = Spring.StiffnessLow)) }
         launch { pitchA.animateTo(camera.pitch, spring(stiffness = Spring.StiffnessLow)) }
     }
 
-    // лёгкое покачивание, когда сцену не трогают
+    // часы для покачивания, вентиляторов и RGB
     LaunchedEffect(Unit) {
         var last = 0L
         while (true) {
@@ -176,22 +258,24 @@ fun Scene3D(
                 }
             },
     ) {
-        val idle = System.currentTimeMillis() - camera.lastTouch > 3000
+        val idle = System.currentTimeMillis() - camera.lastTouch > 3000 && camera.assembly < 0
         val sway = if (idle) sin(time * 0.35f) * 6f else 0f
         drawScene(
-            camera = camera,
-            yaw = yawA.value + sway,
-            pitch = pitchA.value,
-            explode = explode,
-            intro = intro.value,
-            deskK = deskK,
-            statuses = statuses,
-            selected = selected,
-            pulseSlot = pulseSlot,
-            pulse = pulse.value,
+            SceneArgs(
+                camera = camera, boxes = boxes, dims = dims, yaw = yawA.value + sway, pitch = pitchA.value,
+                explode = explode, intro = intro.value, deskK = deskK, statuses = statuses, selected = selected,
+                pulseSlot = pulseSlot, pulse = pulse.value, time = time, rgb = rgb, cables = cables,
+                assembly = camera.assembly,
+            ),
         )
     }
 }
+
+private class SceneArgs(
+    val camera: SceneCamera, val boxes: List<Box>, val dims: BuildDims, val yaw: Float, val pitch: Float,
+    val explode: Float, val intro: Float, val deskK: Float, val statuses: Map<Slot, Status>, val selected: Slot?,
+    val pulseSlot: Slot?, val pulse: Float, val time: Float, val rgb: Boolean, val cables: Boolean, val assembly: Float,
+)
 
 private fun inside(p: Offset, poly: List<Offset>): Boolean {
     var c = false
@@ -204,13 +288,13 @@ private fun inside(p: Offset, poly: List<Offset>): Boolean {
     return c
 }
 
-private fun DrawScope.drawScene(
-    camera: SceneCamera, yaw: Float, pitch: Float, explode: Float, intro: Float, deskK: Float,
-    statuses: Map<Slot, Status>, selected: Slot?, pulseSlot: Slot?, pulse: Float,
-) {
-    val ry = yaw * PI.toFloat() / 180f
-    val rx = pitch * PI.toFloat() / 180f
+private fun rgbColor(time: Float, shift: Float = 0f): Color = Color.hsv(((time * 50f + shift) % 360f + 360f) % 360f, 0.85f, 1f)
+
+private fun DrawScope.drawScene(a: SceneArgs) {
+    val ry = a.yaw * PI.toFloat() / 180f
+    val rx = a.pitch * PI.toFloat() / 180f
     val cy = cos(ry); val sy = sin(ry); val cx = cos(rx); val sx = sin(rx)
+    val deskK = a.deskK
     // кадрирование: только корпус или весь стол
     val focus = V(-330f * deskK, 20f * deskK, 90f * deskK)
     val span = 800f + 800f * deskK
@@ -221,7 +305,7 @@ private fun DrawScope.drawScene(
 
     // те же формулы, что у CSS rotateY → rotateX: положительный Z смотрит на зрителя
     fun rot(p: V): V {
-        val q = V(p.x - focus.x, p.y - focus.y, p.z - focus.z)
+        val q = p - focus
         val x1 = q.x * cy + q.z * sy
         val z1 = -q.x * sy + q.z * cy
         val y2 = q.y * cx - z1 * sx
@@ -232,34 +316,50 @@ private fun DrawScope.drawScene(
         val k = f / (f - r.z)
         return Offset(center.x + r.x * k * scale, center.y + r.y * k * scale)
     }
+    fun pp(p: V) = proj(rot(p))
+    fun poly(pts: List<Offset>) = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
 
-    // --- стол (контур) и тень корпуса ---
-    if (deskK > 0.02f) {
-        val deskPts = listOf(V(-900f, 228f, -300f), V(220f, 228f, -300f), V(220f, 228f, 520f), V(-900f, 228f, 520f)).map { proj(rot(it)) }
-        val path = Path().apply { moveTo(deskPts[0].x, deskPts[0].y); deskPts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
-        drawPath(path, Soft.copy(alpha = 0.7f * deskK))
-        drawPath(path, Line.copy(alpha = deskK), style = Stroke(1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))))
+    val assembling = a.assembly >= 0f
+    fun stepT(slot: Slot): Float {
+        val i = ASSEMBLY.indexOfFirst { it.first == slot }
+        return (a.assembly - i).coerceIn(0f, 1f)
     }
-    val shadow = listOf(V(-140f, 228f, -260f), V(140f, 228f, -260f), V(140f, 228f, 260f), V(-140f, 228f, 260f)).map { proj(rot(it)) }
-    drawPath(Path().apply { moveTo(shadow[0].x, shadow[0].y); shadow.drop(1).forEach { lineTo(it.x, it.y) }; close() }, Color(0x0F000000))
 
-    // --- собрать грани ---
+    // --- стол и тень ---
+    if (deskK > 0.02f) {
+        val desk = listOf(V(-900f, 228f, -300f), V(220f, 228f, -300f), V(220f, 228f, 520f), V(-900f, 228f, 520f)).map { pp(it) }
+        drawPath(poly(desk), Soft.copy(alpha = 0.8f * deskK))
+        drawPath(poly(desk), Line.copy(alpha = deskK), style = Stroke(1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))))
+    }
+    drawPath(poly(listOf(V(-140f, 228f, -260f), V(140f, 228f, -260f), V(140f, 228f, 260f), V(-140f, 228f, 260f)).map { pp(it) }), Ink.copy(alpha = 0.06f))
+
+    // --- грани деталей ---
     val order = Slot.entries
     val groups = ArrayList<Group>()
     val shellEdges = ArrayList<Pair<V, V>>()
-    for (b in BOXES) {
-        val st = statuses[b.slot] ?: Status.NONE
+    var caseAlphaK = 1f
+    for (b in a.boxes) {
+        val st = a.statuses[b.slot] ?: Status.NONE
         if (!b.slot.inCase && st == Status.NONE && deskK < 0.5f) continue
-        val idx = order.indexOf(b.slot)
-        val appear = ((intro * 1.8f) - idx * 0.07f).coerceIn(0f, 1f)
+        val appear: Float
+        val flyIn: Float
+        if (assembling) {
+            val t = stepT(b.slot)
+            appear = t
+            flyIn = (1f - FastOutSlowInEasing.transform(t)) * 2.2f
+        } else {
+            val idx = order.indexOf(b.slot)
+            appear = ((a.intro * 1.8f) - idx * 0.07f).coerceIn(0f, 1f)
+            flyIn = (1f - appear) * 3f
+        }
+        if (b.kind == Kind.SHELL) caseAlphaK = appear
         if (appear <= 0f) continue
-        val flyIn = (1f - appear) * 3f
         val lift = when {
-            b.slot == selected -> V(-16f, -10f, 6f)
-            b.slot == pulseSlot -> V(-14f, -14f, 0f) * pulse
+            b.slot == a.selected -> V(-16f, -10f, 6f)
+            b.slot == a.pulseSlot -> V(-14f, -14f, 0f) * a.pulse
             else -> V(0f, 0f, 0f)
         }
-        val off = (EXPLODE[b.slot] ?: V(0f, 0f, 0f)) * (explode + flyIn) + lift
+        val off = (EXPLODE[b.slot] ?: V(0f, 0f, 0f)) * (a.explode + flyIn) + lift
         val hx = b.w / 2; val hy = b.h / 2; val hz = b.d / 2
         val o = V(b.x, b.y, b.z) + off
         val c = listOf(
@@ -278,94 +378,245 @@ private fun DrawScope.drawScene(
             listOf(0, 1, 5, 4) to V(0f, -1f, 0f), listOf(7, 6, 2, 3) to V(0f, 1f, 0f),
         )
         val lk = look(st)
-        val dim = if (selected != null && selected != b.slot) 0.28f else 1f
+        val dim = if (a.selected != null && a.selected != b.slot) 0.28f else 1f
         val faces = ArrayList<Face>()
-        groups += Group(V(o.x - hx, o.y - hy, o.z - hz), V(o.x + hx, o.y + hy, o.z + hz), rot(o).z, faces)
+        groups += Group(b.slot, V(o.x - hx, o.y - hy, o.z - hz), V(o.x + hx, o.y + hy, o.z + hz), rot(o).z, faces)
         quads.forEachIndexed { fi, (ids, n) ->
-            val rn = rot(n + focus) // поворот нормали (сдвиг компенсируем ниже)
-            val rn0 = rot(focus)
-            val nz = rn.z - rn0.z
+            val nz = rot(n + focus).z // поворот нормали
             if (nz <= 0.001f) return@forEachIndexed
             val world = ids.map { c[it] }
-            val r = world.map { rot(it) }
             val color = when {
                 n.y < 0 -> lk.top
                 n.x != 0f -> lk.side
                 else -> lk.fill
             }
-            faces += Face(b.slot, r.map { proj(it) }, r.map { it.z }.average().toFloat(), color, lk, appear * dim, b, fi, world)
+            faces += Face(b.slot, world.map { pp(it) }, color, lk, appear * dim, b, fi, world)
         }
     }
 
     // --- каркас корпуса (за деталями) ---
-    val caseSt = statuses[Slot.CASE] ?: Status.NONE
-    val caseLook = look(caseSt)
-    val caseAlpha = ((intro * 2f).coerceIn(0f, 1f)) * (if (selected != null && selected != Slot.CASE) 0.35f else 1f)
+    val caseSt = a.statuses[Slot.CASE] ?: Status.NONE
+    val caseAlpha = (if (assembling) caseAlphaK else (a.intro * 2f).coerceIn(0f, 1f)) *
+        (if (a.selected != null && a.selected != Slot.CASE) 0.35f else 1f)
     val caseW = when (caseSt) { Status.BOUGHT -> 4f; Status.PLANNED -> 2.4f; Status.NONE -> 1.6f }
     val caseColor = (if (caseSt == Status.NONE) Dashed else Ink).copy(alpha = caseAlpha)
-    val caseEffect = if (caseLook.dashed) PathEffect.dashPathEffect(floatArrayOf(9f, 7f)) else null
-    // прозрачная «стеклянная» заливка корпуса для купленного
-    if (caseSt != Status.NONE) {
-        val r = shellEdges.map { (a, _) -> proj(rot(a)) }
-        if (r.isNotEmpty()) {
-            val hull = listOf(r[0], r[1], r[2], r[3])
-            drawPath(Path().apply { moveTo(hull[0].x, hull[0].y); hull.drop(1).forEach { lineTo(it.x, it.y) }; close() },
-                Color.Black.copy(alpha = if (caseSt == Status.BOUGHT) 0.05f else 0.02f))
-        }
+    val caseEffect = if (caseSt == Status.NONE) PathEffect.dashPathEffect(floatArrayOf(9f, 7f)) else null
+    if (caseSt != Status.NONE && shellEdges.size >= 4) {
+        drawPath(poly(shellEdges.take(4).map { pp(it.first) }), Ink.copy(alpha = (if (caseSt == Status.BOUGHT) 0.05f else 0.02f) * caseAlpha))
     }
-    shellEdges.forEach { (a, b) -> drawLine(caseColor, proj(rot(a)), proj(rot(b)), caseW, pathEffect = caseEffect) }
+    shellEdges.forEach { (p, q) -> drawLine(caseColor, pp(p), pp(q), caseW, pathEffect = caseEffect) }
+    // RGB-подсветка корпуса: светящаяся полоса по низу
+    if (a.rgb && caseAlpha > 0f && shellEdges.size >= 8) {
+        val (p, q) = shellEdges[6] // нижнее переднее ребро
+        drawLine(rgbColor(a.time).copy(alpha = 0.8f * caseAlpha), pp(p), pp(q), 6f, cap = StrokeCap.Round)
+    }
 
     // --- порядок отрисовки: дальние детали первыми ---
-    // Сортировка граней по средней глубине ошибается у соседних деталей разного размера
-    // (большая грань «наезжает» на меньшую деталь). Поэтому сортируем детали целиком:
-    // у двух непересекающихся коробок есть ось, по которой они разделены, и ближе к зрителю
-    // та, что лежит со стороны камеры вдоль этой оси. Дальше — топологическая сортировка.
     // положение камеры в мире (перспектива: глаз на расстоянии f перед экраном)
     val eye = floatArrayOf(focus.x - f * cx * sy, focus.y + f * sx, focus.z + f * cx * cy)
-    val faces = depthOrder(groups, eye).flatMap { it.faces }
+    val ordered = depthOrder(groups, eye)
+
     val hits = ArrayList<Pair<Slot, List<Offset>>>()
     // корпус тоже можно выбрать — по его габаритам (самый «дальний» хит)
-    run {
-        val c = BOXES.first { it.kind == Kind.SHELL }
-        val hx = c.w / 2; val hy = c.h / 2; val hz = c.d / 2
-        val corners = listOf(V(-hx, -hy, -hz), V(hx, -hy, -hz), V(hx, hy, -hz), V(-hx, hy, -hz), V(-hx, -hy, hz), V(hx, -hy, hz), V(hx, hy, hz), V(-hx, hy, hz)).map { proj(rot(it)) }
+    a.boxes.firstOrNull { it.kind == Kind.SHELL }?.let { s ->
+        val hx = s.w / 2; val hy = s.h / 2; val hz = s.d / 2
+        val corners = listOf(V(-hx, -hy, -hz), V(hx, -hy, -hz), V(hx, hy, -hz), V(-hx, hy, -hz), V(-hx, -hy, hz), V(hx, -hy, hz), V(hx, hy, hz), V(-hx, hy, hz)).map { pp(it) }
         hits += Slot.CASE to convexHull(corners)
     }
-    for (fc in faces) {
-        val path = Path().apply { moveTo(fc.pts[0].x, fc.pts[0].y); fc.pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
-        drawPath(path, fc.color.copy(alpha = fc.color.alpha * fc.alpha))
-        decorate(fc, ::rot, ::proj)
-        val edge = fc.look.edge.copy(alpha = fc.alpha)
-        drawPath(path, edge, style = Stroke(if (fc.slot == selected) 3.4f else fc.look.width, pathEffect = if (fc.look.dashed) PathEffect.dashPathEffect(floatArrayOf(8f, 6f)) else null))
-        hits += fc.slot to fc.pts
+    val ctx = Deco(a.time, a.rgb, ::pp)
+    val cablesVisible = a.cables && (a.statuses[Slot.PSU] ?: Status.NONE) != Status.NONE &&
+        a.explode < 0.05f && eye[0] < 104f && (!assembling || a.assembly >= ASSEMBLY.indexOfFirst { it.first == Slot.GPU } + 1f)
+    for (g in ordered) {
+        for (fc in g.faces) {
+            val path = poly(fc.pts)
+            drawPath(path, fc.color.copy(alpha = fc.color.alpha * fc.alpha))
+            decorate(fc, ctx)
+            drawPath(path, fc.look.edge.copy(alpha = fc.alpha), style = Stroke(if (fc.slot == a.selected) 3.4f else fc.look.width, pathEffect = if (fc.look.dashed) PathEffect.dashPathEffect(floatArrayOf(8f, 6f)) else null))
+            hits += fc.slot to fc.pts
+        }
+        // кабели прокладываются у платы — рисуем сразу после неё, детали спереди их перекроют
+        if (g.slot == Slot.MOTHERBOARD && g.faces.isNotEmpty() && cablesVisible) drawCables(a, ::pp, scale)
     }
-    camera.hits = hits
+    // трубки СЖО (от помпы к радиатору) — поверх, они впереди всего
+    if (a.dims.aio != null && (a.statuses[Slot.COOLER] ?: Status.NONE) != Status.NONE && a.explode < 0.05f &&
+        (!assembling || stepT(Slot.COOLER) >= 1f)
+    ) {
+        val len = a.dims.aio.v.toFloat().coerceIn(120f, 430f)
+        val tube = Ink.copy(alpha = if (a.selected != null && a.selected != Slot.COOLER) 0.28f else 1f)
+        listOf(-14f, 14f).forEach { dz ->
+            val pts = listOf(V(84f, -125f, -55f + dz), V(40f, -150f, -55f + dz), V(20f, -180f, 10f + len / 2 - 30f + dz)).map { pp(it) }
+            drawPath(smooth(pts), tube, style = Stroke(5f * scale * 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+    // предупреждения о размерах — подпись над деталью
+    if (!assembling && a.explode < 0.05f) {
+        if (!a.dims.gpuFits) warn(pp(V(44f, -20f, 120f)), "видеокарта не влезет")
+        if (!a.dims.coolerFits) warn(pp(V(10f, -200f, -55f)), "кулер не влезет")
+        if (!a.dims.aioFits) warn(pp(V(10f, -230f, 10f)), "радиатор не влезет")
+    }
+    a.camera.hits = hits
 }
 
-private class Group(val min: V, val max: V, val depth: Float, val faces: List<Face>)
+private fun DrawScope.warn(at: Offset, text: String) {
+    drawIntoCanvas { c ->
+        val paint = android.graphics.Paint().apply {
+            isAntiAlias = true
+            textSize = 30f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            color = Paper.toArgb()
+        }
+        val w = paint.measureText(text)
+        val bg = android.graphics.Paint().apply { color = Ink.toArgb() }
+        c.nativeCanvas.drawRect(at.x - w / 2 - 12f, at.y - 34f, at.x + w / 2 + 12f, at.y + 10f, bg)
+        c.nativeCanvas.drawText(text, at.x - w / 2, at.y, paint)
+    }
+}
 
-private fun V.at(i: Int) = when (i) { 0 -> x; 1 -> y; else -> z }
+/** Сглаженная линия через точки (квадратичные кривые через середины отрезков). */
+private fun smooth(pts: List<Offset>): Path = Path().apply {
+    moveTo(pts[0].x, pts[0].y)
+    if (pts.size == 2) { lineTo(pts[1].x, pts[1].y); return@apply }
+    for (i in 1 until pts.size - 1) {
+        val m = Offset((pts[i].x + pts[i + 1].x) / 2, (pts[i].y + pts[i + 1].y) / 2)
+        quadraticTo(pts[i].x, pts[i].y, if (i == pts.size - 2) pts[i + 1].x else m.x, if (i == pts.size - 2) pts[i + 1].y else m.y)
+    }
+}
 
-/** Топологическая сортировка коробок «дальняя → ближняя». */
+/** Кабели от блока питания: 24-pin к плате, 8-pin к процессору, 12V-2x6 к видеокарте, SATA к HDD. */
+private fun DrawScope.drawCables(a: SceneArgs, pp: (V) -> Offset, scale: Float) {
+    val dim = if (a.selected != null) 0.28f else 1f
+    val c = Ink.copy(alpha = 0.9f * dim)
+    val w = 7f * scale * 1.6f
+    val gl = (a.dims.gpuLen?.v ?: 270).toFloat().coerceIn(150f, 430f)
+    val routes = ArrayList<List<V>>()
+    routes += listOf(V(80f, 134f, -60f), V(96f, 110f, 95f), V(100f, -20f, 112f), V(103f, -60f, 103f))           // 24-pin
+    routes += listOf(V(90f, 134f, -190f), V(100f, 80f, -200f), V(101f, -150f, -196f), V(103f, -195f, -170f))    // EPS к процессору
+    val st = a.statuses
+    if ((st[Slot.GPU] ?: Status.NONE) != Status.NONE) {
+        val zc = -195f + gl * 0.62f
+        routes += listOf(V(40f, 134f, -60f), V(30f, 90f, zc - 20f), V(20f, 58f, zc), V(30f, -8f, zc))             // 12V-2x6
+    }
+    if ((st[Slot.HDD] ?: Status.NONE) != Status.NONE) {
+        routes += listOf(V(-20f, 134f, -50f), V(-40f, 150f, 40f), V(-40f, 161f, 80f))                             // SATA
+    }
+    routes.forEach { r ->
+        val path = smooth(r.map { pp(it) })
+        drawPath(path, c, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, Paper.copy(alpha = 0.35f * dim), style = Stroke(w * 0.25f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(w * 1.2f, w * 0.8f))))
+    }
+}
+
+private class Deco(val time: Float, val rgb: Boolean, val pp: (V) -> Offset)
+
+/** Детали на гранях: вентиляторы (крутятся), рёбра радиаторов, экран монитора, клавиши, RGB. */
+private fun DrawScope.decorate(fc: Face, d: Deco) {
+    val b = fc.box
+    val lineC = fc.look.deco.copy(alpha = fc.alpha)
+    val w = fc.world
+    val u = w[1] - w[0]
+    val v = w[3] - w[0]
+    val lu = sqrt(u.x * u.x + u.y * u.y + u.z * u.z).coerceAtLeast(1f)
+    val lv = sqrt(v.x * v.x + v.y * v.y + v.z * v.z).coerceAtLeast(1f)
+    fun at(p: Float, q: Float) = d.pp(w[0] + u * p + v * q)
+    fun circle(ca: Float, cb: Float, r: Float, color: Color = lineC, width: Float = 1.6f) {
+        val path = Path()
+        for (i in 0..28) {
+            val t = i / 28f * 2f * PI.toFloat()
+            val p = at(ca + cos(t) * r / lu, cb + sin(t) * r / lv)
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        drawPath(path, color, style = Stroke(width))
+    }
+    /** Вентилятор: обод, ступица и 7 лопастей, которые крутятся. */
+    fun fan(ca: Float, cb: Float, r: Float, shift: Float) {
+        val spin = d.time * 7f + shift
+        circle(ca, cb, r, if (d.rgb) rgbColor(d.time, shift * 40f).copy(alpha = fc.alpha) else lineC, if (d.rgb) 3f else 1.6f)
+        circle(ca, cb, r * 0.24f)
+        for (i in 0 until 7) {
+            val t0 = spin + i * 2f * PI.toFloat() / 7f
+            val p0 = at(ca + cos(t0) * r * 0.26f / lu, cb + sin(t0) * r * 0.26f / lv)
+            val p1 = at(ca + cos(t0 + 0.35f) * r * 0.62f / lu, cb + sin(t0 + 0.35f) * r * 0.62f / lv)
+            val p2 = at(ca + cos(t0 + 0.55f) * r * 0.92f / lu, cb + sin(t0 + 0.55f) * r * 0.92f / lv)
+            val path = Path().apply { moveTo(p0.x, p0.y); quadraticTo(p1.x, p1.y, p2.x, p2.y) }
+            drawPath(path, lineC, style = Stroke(1.4f))
+        }
+    }
+    fun quad(a0: Float, b0: Float, a1: Float, b1: Float, fill: Color) {
+        val ps = listOf(at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1))
+        drawPath(Path().apply { moveTo(ps[0].x, ps[0].y); ps.drop(1).forEach { lineTo(it.x, it.y) }; close() }, fill)
+    }
+    when (b.kind) {
+        Kind.GPU -> {
+            if (fc.face == 5 || fc.face == 4) {
+                // вентиляторы вдоль длинной стороны: 2 у короткой карты, 3 у длинной
+                val n = if (b.d < 260f) 2 else 3
+                val r = min(lu * 0.42f, lv / n * 0.45f)
+                for (i in 0 until n) fan(0.5f, (i + 0.5f) / n, r, i * 1.3f)
+            }
+            if (d.rgb && fc.face == 3) drawLine(rgbColor(d.time, 90f).copy(alpha = fc.alpha), at(0.02f, 0.12f), at(0.98f, 0.12f), 5f, cap = StrokeCap.Round)
+        }
+        Kind.FINS -> when (fc.face) {
+            0 -> fan(0.5f, 0.5f, min(lu, lv) * 0.44f, 0.7f)
+            3 -> for (i in 1 until 16) { val t = i / 16f; drawLine(lineC, at(0.03f, t), at(0.97f, t), 1f) }
+            4 -> for (i in 1 until 10) { val t = i / 10f; drawLine(lineC, at(t, 0.05f), at(t, 0.95f), 1f) }
+            else -> {}
+        }
+        Kind.PUMP -> if (fc.face == 3) {
+            circle(0.5f, 0.5f, min(lu, lv) * 0.36f, if (d.rgb) rgbColor(d.time, 200f).copy(alpha = fc.alpha) else lineC, if (d.rgb) 3f else 1.6f)
+        }
+        Kind.RADIATOR -> when (fc.face) {
+            5 -> { val n = (b.d / 120f).toInt().coerceAtLeast(1); for (i in 0 until n) fan(0.5f, (i + 0.5f) / n, min(lu * 0.45f, lv / n * 0.46f), i * 1.1f) }
+            3, 4 -> for (i in 1 until 24) { val t = i / 24f; drawLine(lineC, at(0.04f, t), at(0.96f, t), 0.8f) }
+            else -> {}
+        }
+        Kind.PSU -> if (fc.face == 5 || fc.face == 4) fan(0.5f, 0.5f, min(lu, lv) * 0.38f, 2.1f)
+        Kind.RAM -> {
+            if (fc.face == 3) for (i in 1 until 8) { val t = i / 8f; drawLine(lineC, at(t, 0.3f), at(t, 0.9f), 1f) }
+            if (d.rgb && (fc.face == 4 || fc.face == 3)) {
+                val c = rgbColor(d.time, if (b.z > 20f) 60f else 0f).copy(alpha = fc.alpha)
+                if (fc.face == 4) quad(0f, 0f, 1f, 1f, c) else drawLine(c, at(0.02f, 0.04f), at(0.98f, 0.04f), 5f)
+            }
+        }
+        Kind.MONITOR -> if (fc.face == 0) {
+            val screen = when {
+                fc.look.solid && !Palette.dark -> Color.Black
+                fc.look.solid -> Color(0xFF202020)
+                Palette.dark -> Color(0xFF181818)
+                else -> Color(0xFFF2F2F2)
+            }
+            quad(0.03f, 0.05f, 0.97f, 0.88f, screen.copy(alpha = fc.alpha))
+            drawLine(Color.White.copy(alpha = 0.22f * fc.alpha), at(0.1f, 0.15f), at(0.35f, 0.75f), 6f)
+        }
+        Kind.KEYBOARD -> if (fc.face == 4) {
+            for (row in 1 until 5) { val t = row / 5f; drawLine(lineC, at(0.04f, t), at(0.96f, t), 1f) }
+            for (col in 1 until 14) { val t = col / 14f; drawLine(lineC, at(t, 0.06f), at(t, 0.94f), 1f) }
+            if (d.rgb) quad(0.02f, 0.02f, 0.98f, 0.98f, rgbColor(d.time, 140f).copy(alpha = 0.25f * fc.alpha))
+        }
+        Kind.MOUSE -> if (fc.face == 4) {
+            drawLine(lineC, at(0.5f, 0.06f), at(0.5f, 0.42f), 1.4f)
+            if (d.rgb) drawLine(rgbColor(d.time, 300f).copy(alpha = fc.alpha), at(0.2f, 0.9f), at(0.8f, 0.9f), 4f, cap = StrokeCap.Round)
+        }
+        else -> {}
+    }
+}
+
+/**
+ * Топологическая сортировка деталей «дальняя → ближняя».
+ * Для каждой оси, вдоль которой две коробки разделены, ближе та, что со стороны камеры.
+ * Если оси расходятся — коробки на экране не перекрываются, порядок не важен.
+ */
 private fun depthOrder(gs: List<Group>, eye: FloatArray): List<Group> {
     val n = gs.size
-    val after = Array(n) { ArrayList<Int>() } // i рисуется раньше всех из after[i]
+    val after = Array(n) { ArrayList<Int>() }
     val indeg = IntArray(n)
     for (i in 0 until n) for (j in i + 1 until n) {
         val a = gs[i]; val b = gs[j]
-        // По каждой оси, вдоль которой коробки разделены, решаем, какая из них дальше.
-        // Если оси «голосуют» по-разному — коробки на экране не перекрываются, порядок не важен.
-        // (Раньше бралась одна «главная» ось — из-за этого появлялись циклы и плата
-        // рисовалась поверх видеокарты при крутом наклоне камеры.)
         var aFirstVote: Boolean? = null
         var conflict = false
         for (k in 0..2) {
             val e = eye[k]
-            val sepAB = a.max.at(k) <= b.min.at(k) + 0.5f // a с меньшей стороны
+            val sepAB = a.max.at(k) <= b.min.at(k) + 0.5f
             val sepBA = b.max.at(k) <= a.min.at(k) + 0.5f
-            // Камера по ту же сторону плоскости, что и коробка, — эта коробка ближе (рисуется позже).
-            // Учитываем реальное положение камеры, а не только направление взгляда: при перспективе
-            // камера может стоять сбоку от корпуса, даже когда смотрит почти прямо.
             val vote: Boolean? = when {
                 sepAB && e >= b.min.at(k) -> true
                 sepAB && e <= a.max.at(k) -> false
@@ -386,7 +637,6 @@ private fun depthOrder(gs: List<Group>, eye: FloatArray): List<Group> {
     for (i in 0 until n) if (indeg[i] == 0) ready += i
     while (out.size < n) {
         if (ready.isEmpty()) {
-            // цикл (детали пересеклись при разборке) — берём самую дальнюю из оставшихся
             val k = (0 until n).filter { !done[it] }.minBy { gs[it].depth }
             indeg[k] = 0; ready += k
         }
@@ -397,58 +647,6 @@ private fun depthOrder(gs: List<Group>, eye: FloatArray): List<Group> {
         for (j in after[i]) if (!done[j] && --indeg[j] == 0) ready += j
     }
     return out
-}
-
-/** Детали на гранях: вентиляторы, экран монитора, клавиши. */
-private fun DrawScope.decorate(fc: Face, rot: (V) -> V, proj: (V) -> Offset) {
-    val b = fc.box
-    val bought = fc.look.fill.red < 0.5f && fc.look.fill.alpha > 0.5f
-    val lineC = (if (bought) Color(0xFF5A5A5A) else fc.look.edge).copy(alpha = fc.alpha)
-    val w = fc.world // 4 угла грани в мире
-    val u = V((w[1].x - w[0].x), (w[1].y - w[0].y), (w[1].z - w[0].z))
-    val v = V((w[3].x - w[0].x), (w[3].y - w[0].y), (w[3].z - w[0].z))
-    val lu = kotlin.math.sqrt(u.x * u.x + u.y * u.y + u.z * u.z).coerceAtLeast(1f)
-    val lv = kotlin.math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z).coerceAtLeast(1f)
-    fun at(a: Float, bb: Float) = proj(rot(V(w[0].x + u.x * a + v.x * bb, w[0].y + u.y * a + v.y * bb, w[0].z + u.z * a + v.z * bb)))
-    /** Круг радиуса r (в мировых единицах) с центром в долях грани. */
-    fun circle(ca: Float, cb: Float, r: Float) {
-        val path = Path()
-        for (i in 0..28) {
-            val t = i / 28f * 2f * PI.toFloat()
-            val p = at(ca + cos(t) * r / lu, cb + sin(t) * r / lv)
-            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
-        }
-        drawPath(path, lineC, style = Stroke(1.6f))
-    }
-    fun quad(a0: Float, b0: Float, a1: Float, b1: Float, fill: Color) {
-        val ps = listOf(at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1))
-        val path = Path().apply { moveTo(ps[0].x, ps[0].y); ps.drop(1).forEach { lineTo(it.x, it.y) }; close() }
-        drawPath(path, fill)
-    }
-    when (b.kind) {
-        Kind.GPU -> if (fc.face == 5 || fc.face == 4) {
-            // 3 вентилятора вдоль длинной стороны
-            val r = minOf(lu, lv / 3f) * 0.42f
-            listOf(0.18f, 0.5f, 0.82f).forEach { t -> circle(0.5f, t, r); circle(0.5f, t, r * 0.22f) }
-        }
-        Kind.FINS -> when (fc.face) {
-            0, 1, 4 -> for (i in 1 until 14) { val t = i / 14f; drawLine(lineC, at(t, 0.04f), at(t, 0.96f), 1f) }
-            3 -> { val r = minOf(lu, lv) * 0.4f; circle(0.5f, 0.5f, r); circle(0.5f, 0.5f, r * 0.22f) }
-            else -> {}
-        }
-        Kind.PSU -> if (fc.face == 3 || fc.face == 4) circle(0.5f, 0.5f, minOf(lu, lv) * 0.36f)
-        Kind.MONITOR -> if (fc.face == 0) {
-            quad(0.03f, 0.05f, 0.97f, 0.88f, (if (bought) Color(0xFF000000) else Color(0xFFF2F2F2)).copy(alpha = fc.alpha))
-            // блик на экране
-            drawLine(Color.White.copy(alpha = 0.25f * fc.alpha), at(0.1f, 0.15f), at(0.35f, 0.75f), 6f)
-        }
-        Kind.KEYBOARD -> if (fc.face == 4) {
-            for (row in 1 until 5) { val t = row / 5f; drawLine(lineC, at(0.04f, t), at(0.96f, t), 1f) }
-            for (col in 1 until 14) { val t = col / 14f; drawLine(lineC, at(t, 0.06f), at(t, 0.94f), 1f) }
-        }
-        Kind.MOUSE -> if (fc.face == 4) drawLine(lineC, at(0.5f, 0.06f), at(0.5f, 0.42f), 1.4f)
-        else -> {}
-    }
 }
 
 private fun convexHull(points: List<Offset>): List<Offset> {
@@ -464,4 +662,4 @@ private fun convexHull(points: List<Offset>): List<Offset> {
 }
 
 @Suppress("unused")
-private fun clamp01(v: Float) = max(0f, min(1f, v))
+private val keepImports = listOf(LinearEasing, abs(0f))
