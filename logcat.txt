@@ -1,0 +1,9 @@
+--------- beginning of main
+I/TestRunner( 5727): run started: 1 tests
+I/TestRunner( 5727): started: screens(com.dave.futurepc.ScreenshotTest)
+W/chromium( 5727): [WARNING:dns_config_service_android.cc(115)] Failed to read DnsConfig.
+W/chromium( 5795): [WARNING:webrtc_voice_engine.cc(625)] Attempting to stop aecdump when no audio processing module is present
+W/chromium( 5795): [WARNING:webrtc_voice_engine.cc(625)] Attempting to stop aecdump when no audio processing module is present
+W/chromium( 5795): [WARNING:webrtc_voice_engine.cc(625)] Attempting to stop aecdump when no audio processing module is present
+I/TestRunner( 5727): finished: screens(com.dave.futurepc.ScreenshotTest)
+I/TestRunner( 5727): run finished: 1 tests, 0 failed, 0 ignored
