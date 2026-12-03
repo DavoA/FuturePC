@@ -99,7 +99,7 @@ jobs:
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           working-directory: android
-          script: chmod +x gradlew && sh -c './gradlew connectedDebugAndroidTest --stacktrace; r=$?; mkdir -p ../shots; adb pull /sdcard/Download/FuturePCShots ../shots; adb logcat -d -v brief AndroidRuntime:E chromium:I FuturePC:V *:S > ../shots/logcat.txt; exit $r'
+          script: chmod +x gradlew && mkdir -p ../shots && sh -c './gradlew connectedDebugAndroidTest --stacktrace > ../shots/connected.log 2>&1; r=$?; adb pull /sdcard/Download/FuturePCShots ../shots; adb logcat -d -v brief AndroidRuntime:E TestRunner:V chromium:I FuturePC:V *:S > ../shots/logcat.txt; exit $r'
       - name: Publish screenshots to a branch (for review)
         if: always()
         run: |
