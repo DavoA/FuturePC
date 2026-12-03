@@ -213,9 +213,10 @@ private fun DrawScope.drawScene(
     val cy = cos(ry); val sy = sin(ry); val cx = cos(rx); val sx = sin(rx)
     // кадрирование: только корпус или весь стол
     val focus = V(-330f * deskK, 20f * deskK, 90f * deskK)
-    val span = 640f + 760f * deskK
-    val scale = min(size.width, size.height * 1.05f) / span
-    val center = Offset(size.width / 2f, size.height / 2f + 10f)
+    val span = 800f + 800f * deskK
+    val scale = min(size.width, size.height * 1.1f) / span
+    // сверху лежат кнопки видов — центр сцены чуть ниже середины
+    val center = Offset(size.width / 2f, size.height * 0.6f)
     val f = 1900f
 
     // те же формулы, что у CSS rotateY → rotateX: положительный Z смотрит на зрителя
@@ -341,12 +342,15 @@ private fun DrawScope.decorate(fc: Face, rot: (V) -> V, proj: (V) -> Offset) {
     val w = fc.world // 4 угла грани в мире
     val u = V((w[1].x - w[0].x), (w[1].y - w[0].y), (w[1].z - w[0].z))
     val v = V((w[3].x - w[0].x), (w[3].y - w[0].y), (w[3].z - w[0].z))
+    val lu = kotlin.math.sqrt(u.x * u.x + u.y * u.y + u.z * u.z).coerceAtLeast(1f)
+    val lv = kotlin.math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z).coerceAtLeast(1f)
     fun at(a: Float, bb: Float) = proj(rot(V(w[0].x + u.x * a + v.x * bb, w[0].y + u.y * a + v.y * bb, w[0].z + u.z * a + v.z * bb)))
-    fun circle(ca: Float, cb: Float, ra: Float, rb: Float) {
+    /** Круг радиуса r (в мировых единицах) с центром в долях грани. */
+    fun circle(ca: Float, cb: Float, r: Float) {
         val path = Path()
-        for (i in 0..24) {
-            val t = i / 24f * 2f * PI.toFloat()
-            val p = at(ca + cos(t) * ra, cb + sin(t) * rb)
+        for (i in 0..28) {
+            val t = i / 28f * 2f * PI.toFloat()
+            val p = at(ca + cos(t) * r / lu, cb + sin(t) * r / lv)
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         drawPath(path, lineC, style = Stroke(1.6f))
@@ -359,16 +363,15 @@ private fun DrawScope.decorate(fc: Face, rot: (V) -> V, proj: (V) -> Offset) {
     when (b.kind) {
         Kind.GPU -> if (fc.face == 5 || fc.face == 4) {
             // 3 вентилятора вдоль длинной стороны
-            val along = b.d
-            val r = 0.42f * (b.w / along).coerceAtMost(1f)
-            listOf(0.18f, 0.5f, 0.82f).forEach { t -> circle(0.5f, t, 0.36f, r); circle(0.5f, t, 0.08f, 0.08f * b.w / along) }
+            val r = minOf(lu, lv / 3f) * 0.42f
+            listOf(0.18f, 0.5f, 0.82f).forEach { t -> circle(0.5f, t, r); circle(0.5f, t, r * 0.22f) }
         }
         Kind.FINS -> when (fc.face) {
             0, 1, 4 -> for (i in 1 until 14) { val t = i / 14f; drawLine(lineC, at(t, 0.04f), at(t, 0.96f), 1f) }
-            3 -> { circle(0.5f, 0.5f, 0.38f, 0.38f); circle(0.5f, 0.5f, 0.08f, 0.08f) }
+            3 -> { val r = minOf(lu, lv) * 0.4f; circle(0.5f, 0.5f, r); circle(0.5f, 0.5f, r * 0.22f) }
             else -> {}
         }
-        Kind.PSU -> if (fc.face == 3 || fc.face == 4) circle(0.5f, 0.5f, 0.3f, 0.3f * b.d / b.h.coerceAtLeast(1f) * 0.5f + 0.15f)
+        Kind.PSU -> if (fc.face == 3 || fc.face == 4) circle(0.5f, 0.5f, minOf(lu, lv) * 0.36f)
         Kind.MONITOR -> if (fc.face == 0) {
             quad(0.03f, 0.05f, 0.97f, 0.88f, (if (bought) Color(0xFF000000) else Color(0xFFF2F2F2)).copy(alpha = fc.alpha))
             // блик на экране

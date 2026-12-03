@@ -116,9 +116,12 @@ class OzonClient(context: Context) {
                 when (t) {
                     is Task.Product -> {
                         val pageUrl = data?.optString("url").orEmpty()
-                        val ready = data != null && !blocked && pageUrl.contains("/product/") &&
-                            (data.has("price") || data.optString("title").isNotBlank())
+                        val offline = data?.optBoolean("offline") == true
+                        // цена есть — карточка точно загрузилась; без цены нужен хотя бы JSON-LD товара
+                        val ready = data != null && !blocked && !offline && pageUrl.contains("/product/") &&
+                            (data.has("price") || (data.optBoolean("ld") && data.optString("title").isNotBlank()))
                         when {
+                            offline && attempt >= 3 -> finish { t.done(Result.failure(OzonException("Нет подключения к Озону — проверь интернет", false, t.url))) }
                             ready -> {
                                 val finalUrl = pageUrl.substringBefore('?')
                                 val offer = Offer(
@@ -157,7 +160,9 @@ class OzonClient(context: Context) {
                                 image = if (o.isNull("image")) null else o.optString("image").ifBlank { null },
                             )
                         }.orEmpty()
+                        val offline = data?.optBoolean("offline") == true
                         when {
+                            offline && attempt >= 3 -> finish { t.done(Result.failure(OzonException("Нет подключения к Озону — проверь интернет", false, t.url))) }
                             !blocked && items.size >= 4 -> finish { t.done(Result.success(items)) }
                             // результаты могли догрузиться не полностью — подождём ещё немного
                             !blocked && items.isNotEmpty() && attempt >= 3 -> finish { t.done(Result.success(items)) }
@@ -215,7 +220,8 @@ class OzonClient(context: Context) {
 
         private val PRODUCT_JS = """
             (function () {
-              var out = { url: location.href, blocked: /antibot|challenge|доступ ограничен/i.test(document.title) };
+              var out = { url: location.href, blocked: /antibot|challenge|доступ ограничен/i.test(document.title),
+                offline: /no connection|не удается получить доступ|нет подключения|ERR_[A-Z_]+|webpage not available/i.test(document.title + ' ' + (document.body ? document.body.innerText.slice(0, 400) : '')) };
               try {
                 var ss = document.querySelectorAll('script[type="application/ld+json"]');
                 for (var i = 0; i < ss.length; i++) {
@@ -224,6 +230,7 @@ class OzonClient(context: Context) {
                     var items = Array.isArray(j) ? j : [j];
                     var p = items.filter(function (x) { return x && (x['@type'] === 'Product' || x.offers); })[0];
                     if (!p) continue;
+                    out.ld = true;
                     if (p.name) out.title = p.name;
                     if (p.image) out.image = Array.isArray(p.image) ? p.image[0] : p.image;
                     var o = Array.isArray(p.offers) ? p.offers[0] : p.offers;
@@ -263,7 +270,8 @@ class OzonClient(context: Context) {
 
         private val SEARCH_JS = """
             (function () {
-              var out = { url: location.href, blocked: /antibot|challenge|доступ ограничен/i.test(document.title), items: [] };
+              var out = { url: location.href, blocked: /antibot|challenge|доступ ограничен/i.test(document.title), items: [],
+                offline: /no connection|не удается получить доступ|нет подключения|ERR_[A-Z_]+|webpage not available/i.test(document.title + ' ' + (document.body ? document.body.innerText.slice(0, 400) : '')) };
               var seen = {};
               var cur = { '֏': 'AMD', '₽': 'RUB', '₸': 'KZT' };
               var junk = /осталось|доставка|рассрочк|баллов|отзыв|бестселлер|распродажа|скидк/i;
