@@ -337,6 +337,21 @@ private fun DrawScope.drawScene(a: SceneArgs) {
     val order = Slot.entries
     val groups = ArrayList<Group>()
     val shellEdges = ArrayList<Pair<V, V>>()
+    val shellFront = ArrayList<Boolean>() // ребро принадлежит грани корпуса, обращённой к камере
+    // положение камеры в мире (перспектива: глаз на расстоянии f перед экраном)
+    val eye = floatArrayOf(focus.x - f * cx * sy, focus.y + f * sx, focus.z + f * cx * cy)
+    val eyeV = V(eye[0], eye[1], eye[2])
+    fun facesCamera(pts: List<V>, n: V): Boolean {
+        val c = V(pts.sumOf { it.x.toDouble() }.toFloat() / pts.size, pts.sumOf { it.y.toDouble() }.toFloat() / pts.size, pts.sumOf { it.z.toDouble() }.toFloat() / pts.size)
+        val d = eyeV - c
+        return d.x * n.x + d.y * n.y + d.z * n.z > 0f
+    }
+    // грани коробки: перед(+z), зад(-z), право(+x), лево(-x), верх(-y), низ(+y)
+    val quads = listOf(
+        listOf(4, 5, 6, 7) to V(0f, 0f, 1f), listOf(1, 0, 3, 2) to V(0f, 0f, -1f),
+        listOf(5, 1, 2, 6) to V(1f, 0f, 0f), listOf(0, 4, 7, 3) to V(-1f, 0f, 0f),
+        listOf(0, 1, 5, 4) to V(0f, -1f, 0f), listOf(7, 6, 2, 3) to V(0f, 1f, 0f),
+    )
     var caseAlphaK = 1f
     for (b in a.boxes) {
         val st = a.statuses[b.slot] ?: Status.NONE
@@ -368,23 +383,21 @@ private fun DrawScope.drawScene(a: SceneArgs) {
         ).map { it + o }
         if (b.kind == Kind.SHELL) {
             listOf(0 to 1, 1 to 2, 2 to 3, 3 to 0, 4 to 5, 5 to 6, 6 to 7, 7 to 4, 0 to 4, 1 to 5, 2 to 6, 3 to 7)
-                .forEach { (i, j) -> shellEdges += c[i] to c[j] }
+                .forEach { (i, j) ->
+                    shellEdges += c[i] to c[j]
+                    // ребро «переднее», если хоть одна из двух его граней смотрит на камеру
+                    shellFront += quads.any { (ids, n) -> i in ids && j in ids && facesCamera(ids.map { c[it] }, n) }
+                }
             continue
         }
-        // грани: перед(+z), зад(-z), право(+x), лево(-x), верх(-y), низ(+y)
-        val quads = listOf(
-            listOf(4, 5, 6, 7) to V(0f, 0f, 1f), listOf(1, 0, 3, 2) to V(0f, 0f, -1f),
-            listOf(5, 1, 2, 6) to V(1f, 0f, 0f), listOf(0, 4, 7, 3) to V(-1f, 0f, 0f),
-            listOf(0, 1, 5, 4) to V(0f, -1f, 0f), listOf(7, 6, 2, 3) to V(0f, 1f, 0f),
-        )
         val lk = look(st)
         val dim = if (a.selected != null && a.selected != b.slot) 0.28f else 1f
         val faces = ArrayList<Face>()
         groups += Group(b.slot, V(o.x - hx, o.y - hy, o.z - hz), V(o.x + hx, o.y + hy, o.z + hz), rot(o).z, faces)
         quads.forEachIndexed { fi, (ids, n) ->
-            val nz = rot(n + focus).z // поворот нормали
-            if (nz <= 0.001f) return@forEachIndexed
             val world = ids.map { c[it] }
+            // видимость грани — по реальному положению камеры (с учётом перспективы)
+            if (!facesCamera(world, n)) return@forEachIndexed
             val color = when {
                 n.y < 0 -> lk.top
                 n.x != 0f -> lk.side
@@ -394,7 +407,7 @@ private fun DrawScope.drawScene(a: SceneArgs) {
         }
     }
 
-    // --- каркас корпуса (за деталями) ---
+    // --- каркас корпуса: задние рёбра — за деталями, передние — поверх (см. ниже) ---
     val caseSt = a.statuses[Slot.CASE] ?: Status.NONE
     val caseAlpha = (if (assembling) caseAlphaK else (a.intro * 2f).coerceIn(0f, 1f)) *
         (if (a.selected != null && a.selected != Slot.CASE) 0.35f else 1f)
@@ -404,16 +417,10 @@ private fun DrawScope.drawScene(a: SceneArgs) {
     if (caseSt != Status.NONE && shellEdges.size >= 4) {
         drawPath(poly(shellEdges.take(4).map { pp(it.first) }), Ink.copy(alpha = (if (caseSt == Status.BOUGHT) 0.05f else 0.02f) * caseAlpha))
     }
-    shellEdges.forEach { (p, q) -> drawLine(caseColor, pp(p), pp(q), caseW, pathEffect = caseEffect) }
-    // RGB-подсветка корпуса: светящаяся полоса по низу
-    if (a.rgb && caseAlpha > 0f && shellEdges.size >= 8) {
-        val (p, q) = shellEdges[6] // нижнее переднее ребро
-        drawLine(rgbColor(a.time).copy(alpha = 0.8f * caseAlpha), pp(p), pp(q), 6f, cap = StrokeCap.Round)
-    }
+    shellEdges.forEachIndexed { i, (p, q) -> if (!shellFront[i]) drawLine(caseColor, pp(p), pp(q), caseW, pathEffect = caseEffect) }
 
     // --- порядок отрисовки: дальние детали первыми ---
     // положение камеры в мире (перспектива: глаз на расстоянии f перед экраном)
-    val eye = floatArrayOf(focus.x - f * cx * sy, focus.y + f * sx, focus.z + f * cx * cy)
     // кабели и трубки СЖО — короткими кусками, каждый со своим объёмом: так они
     // сортируются вместе с деталями и прячутся за тем, что ближе к камере
     val cableOn = a.cables && (a.statuses[Slot.PSU] ?: Status.NONE) != Status.NONE && a.explode < 0.05f &&
@@ -456,6 +463,13 @@ private fun DrawScope.drawScene(a: SceneArgs) {
             hits += fc.slot to fc.pts
         }
         g.draw?.invoke(this)
+    }
+    // передние рёбра корпуса — поверх деталей, иначе кажется, что детали торчат наружу
+    shellEdges.forEachIndexed { i, (p, q) -> if (shellFront[i]) drawLine(caseColor, pp(p), pp(q), caseW, pathEffect = caseEffect) }
+    // RGB-подсветка корпуса: светящаяся полоса по нижнему переднему ребру
+    if (a.rgb && caseAlpha > 0f && shellEdges.size >= 8) {
+        val (p, q) = shellEdges[6]
+        drawLine(rgbColor(a.time).copy(alpha = 0.8f * caseAlpha), pp(p), pp(q), 6f, cap = StrokeCap.Round)
     }
     // предупреждения о размерах — подпись над деталью
     if (!assembling && a.explode < 0.05f) {
