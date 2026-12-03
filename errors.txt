@@ -1,0 +1,14 @@
+> Task :app:testDebugUnitTest FAILED
+
+EngineTest > dimsAndFit FAILED
+    java.lang.AssertionError at EngineTest.kt:90
+
+12 tests completed, 1 failed
+--
+* What went wrong:
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///home/runner/work/FuturePC/FuturePC/android/app/build/reports/tests/testDebugUnitTest/index.html
+
+--
+BUILD FAILED in 46s
+41 actionable tasks: 41 executed
