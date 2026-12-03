@@ -26,9 +26,25 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          set -o pipefail
+          ./gradlew assembleDebug testDebugUnitTest --stacktrace 2>&1 | tee ../build.log
           cp app/build/outputs/apk/debug/app-debug.apk ../FuturePC.apk
           cp ../FuturePC.apk ../FuturePC-v${{ env.APP_VERSION }}.apk
+      # если сборка упала — лог в ветку ci-logs (чтобы разобраться без входа в Actions)
+      - name: Publish build log on failure
+        if: failure()
+        working-directory: .
+        run: |
+          mkdir -p logs
+          cp build.log logs/ 2>/dev/null || true
+          grep -E "^e: |error:|FAILED|What went wrong" -A3 build.log > logs/errors.txt 2>/dev/null || true
+          cp -r android/app/build/reports/tests logs/ 2>/dev/null || true
+          cd logs
+          git init -q
+          git checkout -q -b ci-logs
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build log ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-logs
       - name: Release notes
         working-directory: .
         env:

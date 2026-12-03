@@ -7,16 +7,14 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import org.junit.Assert.assertTrue
+import com.dave.futurepc.model.Slot
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
-/**
- * Проверка на эмуляторе в CI: интерфейс загрузился, редактор открывается,
- * плюс попытка достать цену с Озона. Скриншоты и результат — в Download/FuturePCShots.
- */
+/** Скриншоты основных экранов + реальный поиск на Озоне (результат — в ozon.txt). */
 @RunWith(AndroidJUnit4::class)
 class ScreenshotTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
@@ -33,51 +31,37 @@ class ScreenshotTest {
     }
 
     private fun shot(name: String) {
-        Thread.sleep(400)
+        Thread.sleep(500)
         val bmp = inst.uiAutomation.takeScreenshot() ?: return
         save("$name.png", "image/png") { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun js(a: MainActivity, code: String): String {
-        var out = ""
-        val latch = CountDownLatch(1)
-        inst.runOnMainSync { a.ui.evaluateJavascript(code) { out = it ?: ""; latch.countDown() } }
-        latch.await(10, TimeUnit.SECONDS)
-        return out
-    }
-
     @Test fun screens() {
-        val intent = Intent(Intent.ACTION_MAIN).setClassName(ctx, MainActivity::class.java.name)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = Intent(Intent.ACTION_MAIN).setClassName(ctx, MainActivity::class.java.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val a = inst.startActivitySync(intent) as MainActivity
-        Thread.sleep(7000)
+        Thread.sleep(4000)
         shot("1_main")
 
-        val rows = js(a, "document.querySelectorAll('.part-row').length")
-        assertTrue("интерфейс не загрузился: $rows", rows == "8")
-
-        js(a, "document.querySelector('.tab[data-tab=games]').click(); document.querySelector('.tabs-wrap').scrollIntoView()")
+        inst.runOnMainSync { a.state.editing = Slot.GPU }
         Thread.sleep(2000)
-        shot("2_games")
+        shot("2_editor")
+        inst.runOnMainSync { a.state.editing = null }
+        Thread.sleep(800)
 
-        js(a, "window.scrollTo(0,0); document.querySelector('.part-row[data-slot=gpu]').click()")
+        inst.runOnMainSync { a.state.selecting = true; a.state.picked = Slot.entries.filter { it.inCase }.toSet() }
         Thread.sleep(1500)
-        shot("3_editor")
-        js(a, "window.__fpcBack()")
+        shot("3_selecting")
+        inst.runOnMainSync { a.state.selecting = false; a.state.picked = emptySet() }
 
-        // Озон: реальный запрос из эмулятора (в CI может упереться в антибот/регион — не валим тест)
-        var result = "нет ответа"
-        val latch = CountDownLatch(1)
-        inst.runOnMainSync {
-            a.ozon.fetch("3117051557", true) { r ->
-                result = r.fold({ it.toString(2) }, { "ОШИБКА: ${it.message}" })
-                latch.countDown()
+        val log = StringBuilder()
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                log.append("search: ").append(a.state.search("видеокарта RTX 5070").fold({ items -> items.take(5).joinToString("\n") { "${it.sku} | ${it.price} | ${it.title}" } }, { "ОШИБКА ${it.message}" })).append("\n\n")
+                log.append("product: ").append(a.state.lookup(Slot.MOTHERBOARD, "3117051557").fold({ "${it.sku} | ${it.price} | ${it.available} | ${it.title}" }, { "ОШИБКА ${it.message}" }))
             }
         }
-        latch.await(80, TimeUnit.SECONDS)
-        save("ozon.txt", "text/plain") { it.write(result.toByteArray()) }
-        inst.runOnMainSync { a.showOzonCheck("https://am.ozon.com/product/3117051557/") }
-        Thread.sleep(6000)
-        shot("4_ozon_page")
+        save("ozon.txt", "text/plain") { it.write(log.toString().toByteArray()) }
+        Thread.sleep(1500)
+        shot("4_after_ozon")
     }
 }

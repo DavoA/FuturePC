@@ -55,3 +55,9 @@ test('нормализация ввода Озона', () => {
   assert.equal(normalizeInput('https://am.ozon.com/product/foo-1637461565/').key, '1637461565');
   assert.throws(() => normalizeInput('https://example.com/x'));
 });
+
+test('выбранный товар важнее старого названия', async () => {
+  const { detectPart } = await import('../web/engine.js');
+  const p = { status: 'planned', name: 'NVIDIA GeForce RTX 5070', offer: { title: 'Palit GeForce RTX 4060 Ti 8 ГБ' } };
+  assert.equal(detectPart('gpu', p).name, 'GeForce RTX 4060 Ti');
+});

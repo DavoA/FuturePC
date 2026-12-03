@@ -1,6 +1,6 @@
 import { createScene } from './scene.js';
 import {
-  SLOTS, GAMES, RESOLUTIONS, detect, partText, specsOf, totals, priceOf, power,
+  SLOTS, GAMES, RESOLUTIONS, detectPart, partText, specsOf, totals, priceOf, power,
   compatibility, estimateFps, fpsTier, formatAmd,
 } from './engine.js';
 import { api, isNative, native } from './transport.js';
@@ -38,14 +38,17 @@ function save() {
 async function fetchOffer(slot, query, { force = false, silent = false } = {}) {
   const part = state.build.parts[slot];
   const prev = part.offer?.price;
+  const prevSku = part.offer?.sku;
   const data = await api(`/api/ozon?q=${encodeURIComponent(query)}${force ? '&force=1' : ''}`);
   part.offer = {
     sku: data.sku || '', url: data.url, title: data.title, price: data.price, currency: data.currency || 'AMD',
     available: data.available, image: data.image, fetchedAt: data.fetchedAt,
   };
+  const sameItem = prevSku && data.sku && prevSku === data.sku;
   if (data.sku) part.sku = data.sku;
-  if (!part.name && data.title) part.name = shortName(data.title);
-  if (prev != null && data.price != null && prev !== data.price) {
+  // другой товар — название детали меняется вместе с ним
+  if (data.title && (!part.name || !sameItem)) part.name = shortName(data.title);
+  if (prev != null && data.price != null && prev !== data.price && prevSku === data.sku) {
     state.trends[slot] = data.price > prev ? 'up' : 'down';
     if (!silent) toast(`${slotById[slot].label}: ${data.price > prev ? 'подорожал' : 'подешевел'} на ${formatAmd(Math.abs(data.price - prev))}`);
   }
@@ -312,7 +315,7 @@ function renderOffer(loading = false) {
 function renderDetected() {
   const slot = state.selected;
   const p = state.build.parts[slot];
-  const d = detect(slot, partText(p));
+  const d = detectPart(slot, p);
   const box = $('#detected');
   if (!d || p.status === 'none') {
     box.innerHTML = p.status !== 'none' && partText(p)

@@ -1,115 +1,112 @@
 package com.dave.futurepc
 
-import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.webkit.WebViewAssetLoader
-import org.json.JSONObject
+import androidx.lifecycle.lifecycleScope
+import com.dave.futurepc.model.Slot
+import com.dave.futurepc.model.Status
+import com.dave.futurepc.model.Store
+import com.dave.futurepc.ozon.OzonClient
+import com.dave.futurepc.ui.AppState
+import com.dave.futurepc.ui.FuturePcTheme
+import com.dave.futurepc.ui.MainScreen
+import com.dave.futurepc.ui.SceneCamera
+import kotlinx.coroutines.delay
 
 /**
- * Окно приложения: веб-интерфейс из папки web/ (тот же, что у сайта) в WebView
- * + скрытый WebView для Озона, который можно показать, если Озон попросит проверку.
+ * Нативное приложение на Jetpack Compose. Под интерфейсом лежит невидимый движок для Озона
+ * (OzonClient.engine) — он показывается только если Озон попросит пройти проверку.
  */
 class MainActivity : ComponentActivity() {
 
-    lateinit var ui: WebView
+    lateinit var state: AppState
         private set
-    lateinit var ozon: OzonFetcher
-        private set
-    private lateinit var ozonLayer: LinearLayout
-    private var checkShown = false
-    private var sharedText: String? = null
+    private lateinit var checkLayer: LinearLayout
+    private lateinit var compose: ComposeView
+    private var checkBack: OnBackPressedCallback? = null
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.WHITE, Color.WHITE),
+            navigationBarStyle = SystemBarStyle.light(Color.WHITE, Color.WHITE),
+        )
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
-        sharedText = sharedFrom(intent)
+
+        val ozon = OzonClient(this)
+        state = AppState(Store(this), ozon, lifecycleScope)
+        state.share = sharedFrom(intent)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
 
-        // --- слой Озона (под интерфейсом, пока не нужен) ---
-        ozon = OzonFetcher(this)
-        ozonLayer = LinearLayout(this).apply {
+        // слой Озона: под интерфейсом, пока не нужна проверка
+        checkLayer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.WHITE)
             addView(checkBar())
-            addView(ozon.webView, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(ozon.engine, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
-        root.addView(ozonLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-
-        // --- интерфейс ---
-        val assets = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
-        ui = WebView(this).apply {
-            setBackgroundColor(Color.WHITE)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = false
-            settings.textZoom = 100
-            overScrollMode = View.OVER_SCROLL_NEVER
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                    assets.shouldInterceptRequest(request.url)
-
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    if (request.url.host == APP_HOST) return false
-                    // «Открыть на Озоне» и прочие внешние ссылки — в приложении Озона / браузере
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
-                    return true
-                }
-            }
-        }
-        ui.addJavascriptInterface(Bridge(this, ui, ozon), "FuturePCNative")
-        root.addView(ui, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-
-        // отступы под статус-бар, навигацию и клавиатуру (Android 15 рисует «от края до края»)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+        root.addView(checkLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        ViewCompat.setOnApplyWindowInsetsListener(checkLayer) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
-            WindowInsetsCompat.CONSUMED
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
 
-        setContentView(root)
-        if (savedInstanceState != null) ui.restoreState(savedInstanceState)
-        else ui.loadUrl("https://$APP_HOST/assets/index.html")
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (checkShown) { hideOzonCheck(); return }
-                ui.evaluateJavascript("window.__fpcBack ? window.__fpcBack() : false") { handled ->
-                    if (handled != "true") {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                        isEnabled = true
+        val camera = SceneCamera()
+        compose = ComposeView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            setContent {
+                FuturePcTheme {
+                    // стартовый вид: если периферия уже выбрана — показываем стол
+                    remember {
+                        camera.desk = listOf(Slot.MONITOR, Slot.KEYBOARD, Slot.MOUSE).any { state.build[it].status != Status.NONE }
+                        true
+                    }
+                    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                        MainScreen(state, camera, onOpenUrl = ::openUrl)
+                    }
+                    LaunchedEffect(Unit) {
+                        snapshotFlow { state.checkUrl }.collect { url -> if (url != null) showCheck(url) }
+                    }
+                    // цены: сразу при запуске и потом раз в 3 минуты
+                    LaunchedEffect(Unit) {
+                        delay(1200)
+                        val missing = Slot.entries.any { state.build[it].let { p -> p.status == Status.PLANNED && p.sku.isNotBlank() && p.offer == null } }
+                        state.refreshAll(silent = !missing)
+                        while (true) {
+                            delay(3 * 60_000L)
+                            state.refreshAll(silent = true)
+                        }
                     }
                 }
             }
-        })
+        }
+        root.addView(compose, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        setContentView(root)
     }
 
     private fun checkBar(): View {
@@ -132,60 +129,45 @@ class MainActivity : ComponentActivity() {
                 typeface = Typeface.DEFAULT_BOLD
                 textSize = 14f
                 setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
-                setOnClickListener { hideOzonCheck() }
+                setOnClickListener { hideCheck() }
             })
-            visibility = View.GONE
-            tag = "checkBar"
         }
     }
 
-    fun showOzonCheck(url: String) {
-        checkShown = true
-        ozonLayer.findViewWithTag<View>("checkBar").visibility = View.VISIBLE
-        ozon.webView.settings.blockNetworkImage = false
-        ozon.webView.settings.loadsImagesAutomatically = true
-        ozon.webView.loadUrl(url)
-        ozonLayer.bringToFront()
+    private fun showCheck(url: String) {
+        state.ozon.open(url)
+        checkLayer.bringToFront()
+        checkBack?.remove()
+        checkBack = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = hideCheck()
+        }.also { onBackPressedDispatcher.addCallback(this, it) }
     }
 
-    fun hideOzonCheck() {
-        checkShown = false
-        ozonLayer.findViewWithTag<View>("checkBar").visibility = View.GONE
-        ozon.webView.settings.blockNetworkImage = true
-        ozon.webView.settings.loadsImagesAutomatically = false
-        ui.bringToFront()
-        ui.evaluateJavascript("window.__fpcOzonChecked && window.__fpcOzonChecked()", null)
+    private fun hideCheck() {
+        checkBack?.remove()
+        checkBack = null
+        state.ozon.quiet()
+        compose.bringToFront()
+        state.checkUrl = null
+        val retry = state.onCheckDone
+        state.onCheckDone = null
+        retry?.invoke() ?: state.refreshAll(force = true)
     }
 
-    // --- «Поделиться» из Озона ---
+    private fun openUrl(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+
     private fun sharedFrom(intent: Intent?): String? =
         if (intent?.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT) else null
 
-    fun takeSharedText(): String? = sharedText.also { sharedText = null }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val text = sharedFrom(intent) ?: return
-        ui.evaluateJavascript("window.__fpcShared && window.__fpcShared(${JSONObject.quote(text)})", null)
+        sharedFrom(intent)?.let { state.share = it }
     }
 
     override fun onResume() {
         super.onResume()
-        ui.onResume()
-        ui.evaluateJavascript("window.__fpcResume && window.__fpcResume()", null)
-    }
-
-    override fun onPause() {
-        ui.onPause()
-        super.onPause()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        ui.saveState(outState)
-    }
-
-    companion object {
-        const val APP_HOST = "appassets.androidplatform.net"
+        if (::state.isInitialized) state.refreshAll(silent = true)
     }
 }

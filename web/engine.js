@@ -173,15 +173,18 @@ export function detect(slot, text) {
   }
 }
 
-/** Текст, по которому распознаём модель: название с Озона важнее ручного. */
+/** Текст детали (для подсказок). */
 export const partText = (p) => [p?.offer?.title, p?.name].filter(Boolean).join(' ');
+
+/** Распознаёт деталь: сначала по выбранному товару с Озона, потом по ручному названию. */
+export function detectPart(slot, p) {
+  if (!p || p.status === 'none') return null;
+  return (p.offer?.title && detect(slot, p.offer.title)) || (p.name && detect(slot, p.name)) || null;
+}
 
 export function specsOf(build) {
   const out = {};
-  for (const { id } of SLOTS) {
-    const p = build.parts[id];
-    out[id] = p && p.status !== 'none' ? detect(id, partText(p)) : null;
-  }
+  for (const { id } of SLOTS) out[id] = detectPart(id, build.parts[id]);
   return out;
 }
 
