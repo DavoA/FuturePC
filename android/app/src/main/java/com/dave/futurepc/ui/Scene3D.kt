@@ -132,7 +132,7 @@ private fun look(status: Status): Look {
 }
 
 private class Face(val slot: Slot, val pts: List<Offset>, val color: Color, val look: Look, val alpha: Float, val box: Box, val face: Int, val world: List<V>)
-private class Group(val slot: Slot, val min: V, val max: V, val depth: Float, val faces: List<Face>)
+private class Group(val slot: Slot, val min: V, val max: V, val depth: Float, val faces: List<Face>, val draw: (DrawScope.() -> Unit)? = null)
 
 /** Состояние камеры и сцены, которое переживает перерисовки. */
 class SceneCamera {
@@ -414,6 +414,29 @@ private fun DrawScope.drawScene(a: SceneArgs) {
     // --- порядок отрисовки: дальние детали первыми ---
     // положение камеры в мире (перспектива: глаз на расстоянии f перед экраном)
     val eye = floatArrayOf(focus.x - f * cx * sy, focus.y + f * sx, focus.z + f * cx * cy)
+    // кабели и трубки СЖО — короткими кусками, каждый со своим объёмом: так они
+    // сортируются вместе с деталями и прячутся за тем, что ближе к камере
+    val cableOn = a.cables && (a.statuses[Slot.PSU] ?: Status.NONE) != Status.NONE && a.explode < 0.05f &&
+        (!assembling || a.assembly >= ASSEMBLY.indexOfFirst { it.first == Slot.GPU } + 1f)
+    val tubesOn = a.dims.aio != null && (a.statuses[Slot.COOLER] ?: Status.NONE) != Status.NONE && a.explode < 0.05f &&
+        (!assembling || stepT(Slot.COOLER) >= 1f)
+    cableRoutes(a, cableOn, tubesOn).forEach { (route, isTube) ->
+        val dim = if (a.selected != null && !(isTube && a.selected == Slot.COOLER)) 0.28f else 1f
+        val w = (if (isTube) 9f else 11f) * scale * 1.6f
+        val pts = smoothWorld(route, 10)
+        for (k in 0 until pts.size - 1 step 2) {
+            val piece = pts.subList(k, minOf(k + 3, pts.size))
+            val mn = V(piece.minOf { it.x } - 3f, piece.minOf { it.y } - 3f, piece.minOf { it.z } - 3f)
+            val mx = V(piece.maxOf { it.x } + 3f, piece.maxOf { it.y } + 3f, piece.maxOf { it.z } + 3f)
+            val mid = piece[piece.size / 2]
+            groups += Group(if (isTube) Slot.COOLER else Slot.PSU, mn, mx, rot(mid).z, emptyList()) {
+                val sp = piece.map { pp(it) }
+                val path = Path().apply { moveTo(sp[0].x, sp[0].y); sp.drop(1).forEach { lineTo(it.x, it.y) } }
+                drawPath(path, Ink.copy(alpha = 0.92f * dim), style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                if (!isTube) drawPath(path, Paper.copy(alpha = 0.3f * dim), style = Stroke(w * 0.22f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        }
+    }
     val ordered = depthOrder(groups, eye)
 
     val hits = ArrayList<Pair<Slot, List<Offset>>>()
@@ -424,8 +447,6 @@ private fun DrawScope.drawScene(a: SceneArgs) {
         hits += Slot.CASE to convexHull(corners)
     }
     val ctx = Deco(a.time, a.rgb, ::pp)
-    val cablesVisible = a.cables && (a.statuses[Slot.PSU] ?: Status.NONE) != Status.NONE &&
-        a.explode < 0.05f && eye[0] < 104f && (!assembling || a.assembly >= ASSEMBLY.indexOfFirst { it.first == Slot.GPU } + 1f)
     for (g in ordered) {
         for (fc in g.faces) {
             val path = poly(fc.pts)
@@ -434,19 +455,7 @@ private fun DrawScope.drawScene(a: SceneArgs) {
             drawPath(path, fc.look.edge.copy(alpha = fc.alpha), style = Stroke(if (fc.slot == a.selected) 3.4f else fc.look.width, pathEffect = if (fc.look.dashed) PathEffect.dashPathEffect(floatArrayOf(8f, 6f)) else null))
             hits += fc.slot to fc.pts
         }
-        // кабели прокладываются у платы — рисуем сразу после неё, детали спереди их перекроют
-        if (g.slot == Slot.MOTHERBOARD && g.faces.isNotEmpty() && cablesVisible) drawCables(a, ::pp, scale)
-    }
-    // трубки СЖО (от помпы к радиатору) — поверх, они впереди всего
-    if (a.dims.aio != null && (a.statuses[Slot.COOLER] ?: Status.NONE) != Status.NONE && a.explode < 0.05f &&
-        (!assembling || stepT(Slot.COOLER) >= 1f)
-    ) {
-        val len = a.dims.aio.v.toFloat().coerceIn(120f, 430f)
-        val tube = Ink.copy(alpha = if (a.selected != null && a.selected != Slot.COOLER) 0.28f else 1f)
-        listOf(-14f, 14f).forEach { dz ->
-            val pts = listOf(V(84f, -125f, -55f + dz), V(40f, -150f, -55f + dz), V(20f, -180f, 10f + len / 2 - 30f + dz)).map { pp(it) }
-            drawPath(smooth(pts), tube, style = Stroke(5f * scale * 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
+        g.draw?.invoke(this)
     }
     // предупреждения о размерах — подпись над деталью
     if (!assembling && a.explode < 0.05f) {
@@ -482,28 +491,54 @@ private fun smooth(pts: List<Offset>): Path = Path().apply {
     }
 }
 
-/** Кабели от блока питания: 24-pin к плате, 8-pin к процессору, 12V-2x6 к видеокарте, SATA к HDD. */
-private fun DrawScope.drawCables(a: SceneArgs, pp: (V) -> Offset, scale: Float) {
-    val dim = if (a.selected != null) 0.28f else 1f
-    val c = Ink.copy(alpha = 0.9f * dim)
-    val w = 7f * scale * 1.6f
-    val gl = (a.dims.gpuLen?.v ?: 270).toFloat().coerceIn(150f, 430f)
-    val routes = ArrayList<List<V>>()
-    routes += listOf(V(80f, 134f, -60f), V(96f, 110f, 95f), V(100f, -20f, 112f), V(103f, -60f, 103f))           // 24-pin
-    routes += listOf(V(90f, 134f, -190f), V(100f, 80f, -200f), V(101f, -150f, -196f), V(103f, -195f, -170f))    // EPS к процессору
+/**
+ * Маршруты кабелей и трубок СЖО (в мировых координатах). Проложены в свободном
+ * пространстве — не проходят сквозь детали, иначе никакой порядок отрисовки не помог бы.
+ */
+private fun cableRoutes(a: SceneArgs, cables: Boolean, tubes: Boolean): List<Pair<List<V>, Boolean>> {
+    val out = ArrayList<Pair<List<V>, Boolean>>()
     val st = a.statuses
-    if ((st[Slot.GPU] ?: Status.NONE) != Status.NONE) {
-        val zc = -195f + gl * 0.62f
-        routes += listOf(V(40f, 134f, -60f), V(30f, 90f, zc - 20f), V(20f, 58f, zc), V(30f, -8f, zc))             // 12V-2x6
+    if (cables) {
+        // 24-pin: вдоль переднего края платы, между видеокартой и платой
+        out += listOf(V(80f, 133f, -50f), V(104f, 120f, 122f), V(104f, -20f, 122f), V(104f, -60f, 108f)) to false
+        // питание процессора: вдоль заднего края платы
+        out += listOf(V(90f, 133f, -200f), V(104f, 80f, -208f), V(104f, -150f, -208f), V(104f, -195f, -178f)) to false
+        if ((st[Slot.GPU] ?: Status.NONE) != Status.NONE) {
+            val gl = (a.dims.gpuLen?.v ?: 270).toFloat().coerceIn(150f, 430f)
+            val zc = -195f + gl * 0.6f
+            // 12V-2x6: обходит видеокарту со стороны стекла и заходит сверху
+            out += listOf(V(-30f, 133f, -60f), V(-32f, 60f, zc), V(-30f, -22f, zc), V(10f, -14f, zc), V(25f, -5f, zc)) to false
+        }
+        if ((st[Slot.HDD] ?: Status.NONE) != Status.NONE) {
+            out += listOf(V(-20f, 133f, -48f), V(-40f, 145f, 40f), V(-40f, 170f, 76f)) to false
+        }
     }
-    if ((st[Slot.HDD] ?: Status.NONE) != Status.NONE) {
-        routes += listOf(V(-20f, 134f, -50f), V(-40f, 150f, 40f), V(-40f, 161f, 80f))                             // SATA
+    if (tubes) {
+        val len = (a.dims.aio?.v ?: 240).toFloat().coerceIn(120f, 430f)
+        val zEnd = 10f - len / 2 + 30f
+        listOf(-14f, 14f).forEach { dz ->
+            out += listOf(V(83f, -125f, -55f + dz), V(60f, -150f, -55f + dz), V(40f, -168f, (zEnd - 55f) / 2 + dz), V(30f, -181f, zEnd + dz)) to true
+        }
     }
-    routes.forEach { r ->
-        val path = smooth(r.map { pp(it) })
-        drawPath(path, c, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(path, Paper.copy(alpha = 0.35f * dim), style = Stroke(w * 0.25f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(w * 1.2f, w * 0.8f))))
+    return out
+}
+
+/** Сглаживание ломаной в мире: квадратичные кривые через середины отрезков, n точек на кусок. */
+private fun smoothWorld(p: List<V>, n: Int): List<V> {
+    if (p.size < 3) return p
+    val out = ArrayList<V>()
+    for (i in 1 until p.size - 1) {
+        val s = if (i == 1) p[0] else (p[i - 1] + p[i]) * 0.5f
+        val e = if (i == p.size - 2) p[i + 1] else (p[i] + p[i + 1]) * 0.5f
+        val c = p[i]
+        for (k in 0 until n) {
+            if (i > 1 && k == 0) continue
+            val t = k / (n - 1).toFloat()
+            val u = 1 - t
+            out += s * (u * u) + c * (2 * u * t) + e * (t * t)
+        }
     }
+    return out
 }
 
 private class Deco(val time: Float, val rgb: Boolean, val pp: (V) -> Offset)
