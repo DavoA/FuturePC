@@ -320,8 +320,9 @@ private fun DrawScope.drawScene(
     // (большая грань «наезжает» на меньшую деталь). Поэтому сортируем детали целиком:
     // у двух непересекающихся коробок есть ось, по которой они разделены, и ближе к зрителю
     // та, что лежит со стороны камеры вдоль этой оси. Дальше — топологическая сортировка.
-    val toViewer = floatArrayOf(-sy * cx, sx, cy * cx) // направление на зрителя в мировых осях
-    val faces = depthOrder(groups, toViewer).flatMap { it.faces }
+    // положение камеры в мире (перспектива: глаз на расстоянии f перед экраном)
+    val eye = floatArrayOf(focus.x - f * cx * sy, focus.y + f * sx, focus.z + f * cx * cy)
+    val faces = depthOrder(groups, eye).flatMap { it.faces }
     val hits = ArrayList<Pair<Slot, List<Offset>>>()
     // корпус тоже можно выбрать — по его габаритам (самый «дальний» хит)
     run {
@@ -346,7 +347,7 @@ private class Group(val min: V, val max: V, val depth: Float, val faces: List<Fa
 private fun V.at(i: Int) = when (i) { 0 -> x; 1 -> y; else -> z }
 
 /** Топологическая сортировка коробок «дальняя → ближняя». */
-private fun depthOrder(gs: List<Group>, toViewer: FloatArray): List<Group> {
+private fun depthOrder(gs: List<Group>, eye: FloatArray): List<Group> {
     val n = gs.size
     val after = Array(n) { ArrayList<Int>() } // i рисуется раньше всех из after[i]
     val indeg = IntArray(n)
@@ -359,12 +360,20 @@ private fun depthOrder(gs: List<Group>, toViewer: FloatArray): List<Group> {
         var aFirstVote: Boolean? = null
         var conflict = false
         for (k in 0..2) {
-            if (kotlin.math.abs(toViewer[k]) < 1e-3f) continue
+            val e = eye[k]
             val sepAB = a.max.at(k) <= b.min.at(k) + 0.5f // a с меньшей стороны
             val sepBA = b.max.at(k) <= a.min.at(k) + 0.5f
-            if (!sepAB && !sepBA) continue
-            // зритель со стороны «+» по оси → дальше та коробка, что с меньшей стороны
-            val vote = sepAB == (toViewer[k] > 0)
+            // Камера по ту же сторону плоскости, что и коробка, — эта коробка ближе (рисуется позже).
+            // Учитываем реальное положение камеры, а не только направление взгляда: при перспективе
+            // камера может стоять сбоку от корпуса, даже когда смотрит почти прямо.
+            val vote: Boolean? = when {
+                sepAB && e >= b.min.at(k) -> true
+                sepAB && e <= a.max.at(k) -> false
+                sepBA && e >= a.min.at(k) -> false
+                sepBA && e <= b.max.at(k) -> true
+                else -> null
+            }
+            if (vote == null) continue
             if (aFirstVote == null) aFirstVote = vote else if (aFirstVote != vote) conflict = true
         }
         val aFirst = aFirstVote ?: continue
