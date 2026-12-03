@@ -3,6 +3,7 @@ import {
   SLOTS, GAMES, RESOLUTIONS, detect, partText, specsOf, totals, priceOf, power,
   compatibility, estimateFps, fpsTier, formatAmd,
 } from './engine.js';
+import { api, isNative, native } from './transport.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -25,13 +26,6 @@ const state = {
 };
 
 // ---------- API ----------
-async function api(path, opts = {}) {
-  const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-  return data;
-}
-
 let saveTimer;
 function save() {
   state.build.updatedAt = new Date().toISOString();
@@ -350,8 +344,9 @@ async function lookup(force = false) {
   btn.disabled = true;
   btn.textContent = '…';
   renderOffer(true);
+  const p = state.build.parts[slot];
+  const prev = { status: p.status, sku: p.sku };
   try {
-    const p = state.build.parts[slot];
     if (p.status === 'none') p.status = 'planned';
     p.sku = q;
     await fetchOffer(slot, q, { force });
@@ -359,7 +354,17 @@ async function lookup(force = false) {
     fillEditor();
     render();
   } catch (e) {
+    if (!p.offer) { p.status = prev.status; p.sku = prev.sku; }
     err.textContent = e.message;
+    if (isNative && e.code === 'antibot') {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn ghost';
+      b.style.cssText = 'height:32px;margin-left:10px';
+      b.textContent = 'Пройти проверку';
+      b.addEventListener('click', () => native.openOzonCheck(e.url || `https://am.ozon.com/product/${q}/`));
+      err.appendChild(b);
+    }
     err.hidden = false;
     renderOffer();
   } finally {
@@ -487,6 +492,36 @@ function bind() {
   });
 }
 
+// ---------- ссылка «Поделиться» из приложения Озона ----------
+function showShare(text) {
+  if (!text) return;
+  state.share = text;
+  const bar = $('#shareBar');
+  bar.querySelector('.share-slots').innerHTML = SLOTS.map((s) => `<button class="chip" data-slot="${s.id}">${esc(s.label)}</button>`).join('');
+  $$('.share-slots .chip', bar).forEach((c) => c.addEventListener('click', () => {
+    const slot = c.dataset.slot;
+    hideShare();
+    select(slot, true);
+    $('#fSku').value = text;
+    lookup(true);
+  }));
+  bar.hidden = false;
+}
+function hideShare() {
+  state.share = null;
+  $('#shareBar').hidden = true;
+}
+
+// хуки для Android-приложения
+window.__fpcBack = () => {
+  if (state.selected) { select(null); return true; }
+  if (state.share) { hideShare(); return true; }
+  return false;
+};
+window.__fpcOzonChecked = () => (state.selected ? lookup(true) : refreshAll({ force: true }));
+window.__fpcResume = () => state.build && refreshAll({ silent: true });
+window.__fpcShared = (text) => showShare(text);
+
 // ---------- старт ----------
 async function init() {
   scene = createScene($('#viewport'), {
@@ -511,6 +546,7 @@ async function init() {
     state.mock = h.mock;
     state.build = await api('/api/build');
     setLive(h.mock ? 'demo' : 'live', h.mock ? 'Демо-режим' : 'Озон онлайн');
+    if (isNative) document.documentElement.classList.add('native');
   } catch {
     state.server = false;
     try { state.build = JSON.parse(localStorage.getItem(LS_KEY)); } catch {}
@@ -522,6 +558,8 @@ async function init() {
   render();
   moveInk();
   scene.assemble();
+  $('#shareClose').addEventListener('click', hideShare);
+  if (isNative) showShare(native.takeSharedText());
 
   if (state.server) {
     // подтянуть цены для деталей, у которых есть артикул, но ещё нет карточки

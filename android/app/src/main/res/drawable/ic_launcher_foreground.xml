@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Корпус ПК: контур, полоска сверху, видеокарта и БП -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#0A0A0A" android:strokeWidth="4"
+        android:pathData="M38,28 L70,28 L70,80 L38,80 Z" />
+    <path android:fillColor="#0A0A0A" android:pathData="M44,34 L64,34 L64,38 L44,38 Z" />
+    <path android:fillColor="#0A0A0A" android:pathData="M44,52 L64,52 L64,60 L44,60 Z" />
+    <path android:strokeColor="#0A0A0A" android:strokeWidth="2.5"
+        android:pathData="M44,66 L58,66 L58,74 L44,74 Z" />
+</vector>

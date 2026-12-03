@@ -20,6 +20,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--paper); color: var(--ink); }
 body {
   font: 15px/1.45 var(--sans);
@@ -372,6 +373,20 @@ button { cursor: pointer; }
 .detected b { font-size: 14px; }
 .detected .warn { grid-column: 1 / -1; color: var(--ink-2); font-size: 13px; }
 .sheet-foot { margin-top: auto; display: flex; gap: 10px; justify-content: space-between; padding-top: 8px; }
+
+/* ---------- «Поделиться» из Озона ---------- */
+.share-bar { padding: 14px clamp(16px, 4vw, 40px); background: var(--ink); color: var(--paper); animation: rise .4s var(--ease); }
+.share-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.share-head span { flex: 1; opacity: .7; font-size: 13px; }
+.share-head .icon-btn { color: var(--paper); }
+.share-head .icon-btn:hover { background: #222; }
+.share-slots { display: flex; gap: 6px; flex-wrap: wrap; }
+.share-slots .chip { background: var(--ink); color: var(--paper); border-color: var(--paper); }
+.share-slots .chip:hover { background: var(--paper); color: var(--ink); }
+
+/* в Android-приложении нет наведения мышью */
+.native .tooltip { display: none !important; }
+.native .err { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 /* ---------- тост ---------- */
 .toast {
